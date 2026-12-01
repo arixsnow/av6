@@ -9,7 +9,6 @@
 
 #include <sys/cpumask.h>
 #include <sys/fdt.h>
-#include <sys/param.h>
 #include <sys/types.h>
 
 extern int ncpus;
