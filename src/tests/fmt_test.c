@@ -62,6 +62,7 @@ static void fmt_sign_and_space_flags(struct ktest *t)
     FMT_EXPECT(t, "+0", "%+d", 0);
     FMT_EXPECT(t, " 42", "% d", 42);
     FMT_EXPECT(t, "-42", "% d", -42);
+    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
     FMT_EXPECT(t, "+42", f_plus_space, 42);
 }
 KTEST_CASE(fmt_sign_and_space_flags);
@@ -73,6 +74,7 @@ static void fmt_width_and_alignment(struct ktest *t)
     FMT_EXPECT(t, "00042", "%05d", 42);
     FMT_EXPECT(t, "-0042", "%05d", -42);
     FMT_EXPECT(t, "+0042", "%+05d", 42);
+    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
     FMT_EXPECT(t, "-42  |", f_left_zero, -42);
     FMT_EXPECT(t, "12345", "%3d", 12345);
     FMT_EXPECT(t, "  -42", "%5d", -42);
@@ -210,8 +212,11 @@ static void fmt_unknown_conversion_stops_formatting(struct ktest *t)
     static const char *const f_wide = "%ls %d";
     static const char *const f_trailing = "50%";
 
+    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
     FMT_EXPECT(t, "x%yz %d", f_unknown, 1);
+    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
     FMT_EXPECT(t, "%ls %d", f_wide, "s", 1);
+    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
     FMT_EXPECT(t, "50%", f_trailing);
 }
 KTEST_CASE(fmt_unknown_conversion_stops_formatting);

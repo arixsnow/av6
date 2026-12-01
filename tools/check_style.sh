@@ -3,14 +3,14 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# check-style.sh - fail on source layout the style rules reject
+# check_style.sh - fail on source layout the style rules reject
 #
 # A line over 80 columns passes only when it ends in a string that starts
 # by column 80, so a message is never split and stays greppable.
 #
 # Usage:
 #
-#   tools/check-style.sh
+#   tools/check_style.sh
 #   make check-style
 #
 # Exit: 0 the tree is clean
@@ -53,7 +53,8 @@ while IFS= read -r -d '' f; do
     case $f in
     LICENSE | README.md | .gitignore | .git-blame-ignore-revs) continue ;;
     *.c | *.h | *.s | *.ld | *.lds) style='block' ;;
-    *.sh | *.mk | Makefile | .clang-format | .editorconfig) style='hash' ;;
+    *.sh | *.mk | Makefile) style='hash' ;;
+    .clang-format | .clang-tidy | */.clang-tidy | .editorconfig) style='hash' ;;
     *)
         echo "$f: no license header rule for this kind of file" >&2
         status=1

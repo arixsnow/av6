@@ -75,6 +75,7 @@ static inline void daif_procctx(void)
  * ARM has a weak memory model - these suffixes enforce ordering
  */
 
+/* NOLINTNEXTLINE(readability-non-const-parameter) */
 static inline uint atomic_swap(volatile uint *addr, uint newval)
 {
     uint oldval, status;
@@ -110,6 +111,7 @@ static inline void atomic64_set(volatile uint64 *p, uint64 v)
     *p = v;
 }
 
+/* NOLINTNEXTLINE(readability-non-const-parameter) */
 static inline uint64 atomic64_xchg_relaxed(volatile uint64 *p, uint64 newval)
 {
     uint64 oldval;
@@ -125,6 +127,7 @@ static inline uint64 atomic64_xchg_relaxed(volatile uint64 *p, uint64 newval)
     return oldval;
 }
 
+/* NOLINTNEXTLINE(readability-non-const-parameter) */
 static inline uint64 atomic64_cmpxchg_relaxed(volatile uint64 *p, uint64 expect,
     uint64 newval)
 {

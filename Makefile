@@ -16,7 +16,8 @@ OBJCOPY := $(CROSS)-objcopy
 SRCDIR := src
 
 BUILDROOT := build
-BUILDDIR := $(BUILDROOT)$(if $(KTEST),-ktest)$(if $(NODEBUG),-nodebug)
+builddir = $(BUILDROOT)$(if $(1),-ktest)$(if $(2),-nodebug)
+BUILDDIR := $(call builddir,$(KTEST),$(NODEBUG))
 
 INCLDIR := $(SRCDIR)/include
 USERDIR := $(SRCDIR)/user
@@ -150,7 +151,7 @@ $(CCJSON) : FORCE
 
 -include $(KDEPS)
 
-.PHONY : all build clean distclean run check check-run check-style FORCE
+.PHONY : all build clean distclean run check check-run check-style tidy tidy-db FORCE
 .DELETE_ON_ERROR :
 
 clean : RMDIRS := $(BUILDDIR)
@@ -184,4 +185,13 @@ check-run: build
 
 # Fail on source layout the style rules reject.
 check-style:
-	$(Q)tools/check-style.sh
+	$(Q)tools/check_style.sh
+
+# Fail on any clang-tidy finding in the normal or KTEST sources.
+tidy:
+	$(Q)$(MAKE) KTEST= NODEBUG= --no-print-directory tidy-db
+	$(Q)$(MAKE) KTEST=1 NODEBUG= --no-print-directory tidy-db
+	$(Q)tools/tidy.sh $(call builddir,,) $(call builddir,1,)
+
+# Internal
+tidy-db: $(CONFIG_H) $(CCJSON)

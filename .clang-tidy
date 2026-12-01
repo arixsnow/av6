@@ -1,0 +1,49 @@
+# Copyright (c) 2026, Arka Mondal
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Needs clang-tidy 23. Run it with make tidy.
+
+Checks:
+  - '-*'
+  - 'bugprone-*'
+  - 'cert-*'
+  - 'clang-analyzer-*'
+  - 'clang-diagnostic-*'
+  - 'concurrency-*'
+  - 'misc-*'
+  - 'performance-*'
+  - 'portability-*'
+  - 'readability-*'
+  # Kernel code needs inline asm and integer-to-pointer casts.
+  - '-portability-no-assembler'
+  - '-performance-no-int-to-ptr'
+  # The kernel owns reserved names: the _AV6_*_H_ guards and __ macros.
+  - '-bugprone-reserved-identifier'
+  - '-cert-dcl37-c'
+  - '-cert-dcl51-cpp'
+  # These mistake the kernel's own exit, memcpy and snprintf for libc's.
+  - '-cert-err33-c'
+  - '-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling'
+  - '-concurrency-mt-unsafe'
+  # Wants libc headers for libkern functions, and every include made direct.
+  - '-misc-include-cleaner'
+  # Short names, several declarations per line and C precedence are kept.
+  - '-readability-identifier-length'
+  - '-readability-isolate-declaration'
+  - '-readability-math-missing-parentheses'
+  # Flags any two neighbouring parameters of one type, such as (pa, size).
+  - '-bugprone-easily-swappable-parameters'
+  # Signed shift counts and constants. -Wshift-overflow covers the real case.
+  - '-bugprone-signed-bitwise'
+  # Keeps if ((p = f()) != NULL), the shape LIST_INSERT_HEAD uses.
+  - '-bugprone-assignment-in-if-condition'
+  # { continue; } is the empty loop body.
+  - '-readability-redundant-control-flow'
+  # void * converts to any object pointer without a cast.
+  - '-bugprone-multi-level-implicit-pointer-conversion'
+WarningsAsErrors: '*'
+HeaderFilterRegex: 'src/include/'
+CheckOptions:
+  readability-magic-numbers.IgnorePowersOf2IntegerValues: true
+  readability-function-cognitive-complexity.IgnoreMacros: true

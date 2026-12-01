@@ -28,7 +28,6 @@
 #define TIMER_HZ 10 /* 10 ticks per second (100ms interval) */
 
 static uint64 timer_interval;
-static uint64 timer_ticks;
 
 void timer_init(void)
 {
@@ -46,7 +45,6 @@ void timer_init(void)
     }
 
     timer_interval = freq / TIMER_HZ;
-    timer_ticks = 0;
 
     intr_register(platform.timer_irq, "timer", timer_tick, NULL);
 
@@ -78,10 +76,6 @@ int timer_tick(void)
      * EOI deactivates it, or it re-pends immediately.
      */
     asm volatile("msr cntp_tval_el0, %0" : : "r"(timer_interval));
-
-    if (cpuid() == 0) {
-        timer_ticks++;
-    }
 
     /*
      * Flag a reschedule rather than yielding here. Yielding mid-hardirq
