@@ -118,4 +118,7 @@
  */
 #define USER_BASE 0x0UL
 
+/* AAPCS64: SP is 16-byte aligned at every public interface */
+#define STACK_ALIGN 16UL
+
 #endif /* _AV6_MEMLAYOUT_H_ */

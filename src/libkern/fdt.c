@@ -30,6 +30,19 @@
 #define FDT_FIRST_SUPPORTED_VERSION 0x02
 #define FDT_LAST_SUPPORTED_VERSION  0x11
 
+struct fdt_header {
+    uint32 magic;
+    uint32 totalsize;
+    uint32 off_dt_struct;
+    uint32 off_dt_strings;
+    uint32 off_mem_rsvmap;
+    uint32 version;
+    uint32 last_comp_version;
+    uint32 boot_cpuid_phys;
+    uint32 size_dt_strings;
+    uint32 size_dt_struct;
+};
+
 struct fdt_tag {
     uint32 type;
     const char *name;  /* node name, or property name */
@@ -48,8 +61,7 @@ struct fdt_imap {
 
 uint32 fdt32(uint32 v)
 {
-    return ((v & 0xFF) << 24) | ((v & 0xFF00) << 8) | ((v & 0xFF0000) >> 8)
-        | ((v >> 24) & 0xFF);
+    return __builtin_bswap32(v);
 }
 
 uint64 fdt64(const uint32 *cells)
@@ -167,28 +179,28 @@ static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
 
 void fdt_open(struct fdt *fdt, const void *blob)
 {
-    const uint32 *header;
+    const struct fdt_header *header;
     uint32 totalsize, version, off_struct, off_strings;
     uint32 size_struct, size_strings;
 
-    header = (const uint32 *)blob;
+    header = blob;
 
-    if (fdt32(header[0]) != FDT_MAGIC) {
+    if (fdt32(header->magic) != FDT_MAGIC) {
         panic("fdt: no valid device tree (bad magic)");
     }
 
-    version = fdt32(header[5]);
+    version = fdt32(header->version);
 
     if (version < FDT_FIRST_SUPPORTED_VERSION
-        || fdt32(header[6]) > FDT_LAST_SUPPORTED_VERSION) {
+        || fdt32(header->last_comp_version) > FDT_LAST_SUPPORTED_VERSION) {
         panic("fdt: unsupported format version %u", version);
     }
 
-    totalsize = fdt32(header[1]);
-    off_struct = fdt32(header[2]);
-    off_strings = fdt32(header[3]);
-    size_strings = fdt32(header[8]);
-    size_struct = fdt32(header[9]);
+    totalsize = fdt32(header->totalsize);
+    off_struct = fdt32(header->off_dt_struct);
+    off_strings = fdt32(header->off_dt_strings);
+    size_strings = fdt32(header->size_dt_strings);
+    size_struct = fdt32(header->size_dt_struct);
 
     if (off_struct + size_struct < off_struct
         || off_struct + size_struct > totalsize

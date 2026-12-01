@@ -32,7 +32,7 @@ void *memcpy(void *dst, const void *src, uint64 n)
     uint64 *wd;
     const uint64 *ws;
 
-    while (n > 0 && ((uintptr)d & 7)) {
+    while (n > 0 && ((uintptr)d & (sizeof(uint64) - 1))) {
         *d++ = *s++;
         n--;
     }
@@ -75,7 +75,7 @@ void *memmove(void *dst, const void *src, uint64 n)
     }
 
     if (d < s) {
-        while (n > 0 && ((uintptr)d & 7)) {
+        while (n > 0 && ((uintptr)d & (sizeof(uint64) - 1))) {
             *d++ = *s++;
             n--;
         }
@@ -96,7 +96,7 @@ void *memmove(void *dst, const void *src, uint64 n)
         d += n;
         s += n;
 
-        while (n > 0 && ((uintptr)d & 7)) {
+        while (n > 0 && ((uintptr)d & (sizeof(uint64) - 1))) {
             *--d = *--s;
             n--;
         }

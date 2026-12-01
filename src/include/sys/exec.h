@@ -59,4 +59,7 @@ int loadelf(pte_t *pagetable, const uchar *bytes, uint64 size,
  */
 int exec(const char *path, uintptr uargv);
 
+int exec_build_stack(char *stack, uint64 new_sz, const char *argbuf, int argc,
+    uint64 pos, uintptr *spp);
+
 #endif /* _AV6_EXEC_H_ */

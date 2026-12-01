@@ -9,7 +9,7 @@
 
 #include <sys/types.h>
 
-struct pglist;
+struct kpage_list;
 
 /* Kernel page tables (boot) */
 uintptr boot_alloc(uint64 npages);
@@ -27,9 +27,9 @@ pte_t *uvmcreate(void);
 int mappages(pte_t *pagetable, uintptr va, uintptr pa, uint64 sz, uint64 perm);
 int uvmcopy(pte_t *src, pte_t *dst, uint64 sz);
 uint64 uvmalloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
-    struct pglist *free);
+    struct kpage_list *free);
 uint64 uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
-    struct pglist *free);
+    struct kpage_list *free);
 void uvmfree(pte_t *pagetable);
 
 /* Address space switch */

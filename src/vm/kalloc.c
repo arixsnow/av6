@@ -25,6 +25,7 @@
 #include <arch/pmap.h>
 #include <sys/kassert.h>
 #include <sys/kio.h>
+#include <sys/param.h>
 #include <sys/spinlock.h>
 #include <sys/types.h>
 #include <vm/kmem.h>
@@ -37,7 +38,7 @@ extern char end[];
 #define PG_FREE   1 /* on freelist, available */
 #define PG_USED   2 /* allocated, in use */
 #define PG_SLAB   3 /* allocated, carved into objects by the slab */
-#define PG_DEFER  4 /* allocated, waiting on a pglist */
+#define PG_DEFER  4 /* allocated, waiting on a kpage_list */
 
 /*
  * Physical page descriptor. .next links a free or deferred page, .flags and
@@ -45,7 +46,7 @@ extern char end[];
  * the owning segment, which costs a short scan and saves 8 bytes per page.
  */
 struct page {
-    struct page *next; /* freelist or pglist link */
+    struct page *next; /* freelist or kpage_list link */
     uint32 flags;      /* PG_* */
     int32 refcnt;      /* reference count (COW fork) */
 };
@@ -139,7 +140,7 @@ void kinit(void)
     if ((seg == NULL) || (array_pa + array_bytes > seg->end)) {
         /* the machine's RAM is too small, not a kernel contradiction */
         panic("kinit: no room for the %lu KB page-descriptor array",
-            array_bytes >> 10);
+            array_bytes >> KB_SHIFT);
     }
 
     physmem_exclude_region(array_pa, array_bytes);
@@ -173,7 +174,7 @@ void kinit(void)
 
     physmem_print();
     printk("kalloc: %lu MB free in %d segment(s), %lu KB of descriptors\n",
-        physmem_size() >> 20, vm_phys_nsegs, array_bytes >> 10);
+        physmem_size() >> MB_SHIFT, vm_phys_nsegs, array_bytes >> KB_SHIFT);
 }
 
 /* Caller holds kmem.lock. */
@@ -208,7 +209,7 @@ void kpage_free(const char *vaddr)
     release_spinlock(&kmem.lock);
 }
 
-void kpage_defer(struct pglist *list, const char *vaddr)
+void kpage_defer(struct kpage_list *list, const char *vaddr)
 {
     struct page *pg;
     uintptr pa;
@@ -227,7 +228,7 @@ void kpage_defer(struct pglist *list, const char *vaddr)
     list->head = pg;
 }
 
-void kpage_free_list(struct pglist *list)
+void kpage_free_list(struct kpage_list *list)
 {
     struct page *pg;
 

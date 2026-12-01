@@ -79,8 +79,8 @@
 
 #define ICC_CTLR_EOIMODE       (1U << 1)
 #define ICC_IAR1_INTID_MASK    0x3FFU
-#define ICC_SGI1R_SGIID_SHIFT  24
-#define ICC_SGI1R_SGIID_MASK   (0xFUL << ICC_SGI1R_SGIID_SHIFT)
+#define ICC_SGI1R_INTID_SHIFT  24
+#define ICC_SGI1R_INTID_MASK   (0xFUL << ICC_SGI1R_INTID_SHIFT)
 #define ICC_SGI1R_IRM          (1UL << 40)
 
 static uintptr gicd;
@@ -453,7 +453,7 @@ void gic_deactivate(uint32 irq)
 void gic_send_sgi_all(uint32 intid)
 {
     uint64 val = ICC_SGI1R_IRM
-        | (((uint64)intid << ICC_SGI1R_SGIID_SHIFT) & ICC_SGI1R_SGIID_MASK);
+        | (((uint64)intid << ICC_SGI1R_INTID_SHIFT) & ICC_SGI1R_INTID_MASK);
 
     asm volatile("msr s3_0_c12_c11_5, %0" : : "r"(val) : "memory");
     isb();

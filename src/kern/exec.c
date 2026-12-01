@@ -32,6 +32,8 @@
 #include <sys/types.h>
 #include <vm/kalloc.h>
 
+#define EXEC_FIXED_WORDS 5
+
 /*
  * Embedded program table
  *
@@ -271,8 +273,7 @@ static int exec_lookup(const char *path, const uchar **start, const uchar **end)
     return -1;
 }
 
-static int exec_copyin_args(uintptr uargv, char *argbuf, int *argcp,
-    uint64 *posp)
+static int exec_read_args(uintptr uargv, char *argbuf, int *argcp, uint64 *posp)
 {
     uintptr uarg;
     uint64 pos;
@@ -310,13 +311,13 @@ static int exec_copyin_args(uintptr uargv, char *argbuf, int *argcp,
  * (argc, argv[], NULL, envp NULL, auxv AT_NULL) with SP pointing at argc.
  * argv pointer values are re-derived by walking the packed string.
  */
-static int exec_copyout_strings(char *stack, uint64 new_sz, const char *argbuf,
-    int argc, uint64 pos, uintptr *spp)
+int exec_build_stack(char *stack, uint64 new_sz, const char *argbuf, int argc,
+    uint64 pos, uintptr *spp)
 {
     uintptr strbase, sp;
     uint64 infosz, off, *w;
 
-    strbase = (new_sz + PGSIZE - pos) & ~0xfUL;
+    strbase = (new_sz + PGSIZE - pos) & ~(STACK_ALIGN - 1);
     if (pos != 0) {
         memcpy(stack + (strbase - new_sz), argbuf, pos);
     }
@@ -325,8 +326,8 @@ static int exec_copyout_strings(char *stack, uint64 new_sz, const char *argbuf,
      * Info-block words: the argc argv pointers, plus 5 fixed words:
      * argc + the argv NULL, the envp NULL, and the auxv AT_NULL pair.
      */
-    infosz = ((uint64)argc + 5) * sizeof(uint64);
-    sp = (strbase - infosz) & ~0xfUL;
+    infosz = ((uint64)argc + EXEC_FIXED_WORDS) * sizeof(uint64);
+    sp = (strbase - infosz) & ~(STACK_ALIGN - 1);
     if (sp < new_sz) {
         return -1;
     }
@@ -446,12 +447,12 @@ int exec(const char *path, uintptr uargv)
         if (argbuf == NULL) {
             goto bad;
         }
-        if (exec_copyin_args(uargv, argbuf, &argc, &pos) < 0) {
+        if (exec_read_args(uargv, argbuf, &argc, &pos) < 0) {
             goto bad;
         }
     }
 
-    if (exec_copyout_strings(stack, new_sz, argbuf, argc, pos, &sp) < 0) {
+    if (exec_build_stack(stack, new_sz, argbuf, argc, pos, &sp) < 0) {
         goto bad;
     }
 

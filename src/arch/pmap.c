@@ -28,6 +28,7 @@
 #include <sys/bitstring.h>
 #include <sys/kassert.h>
 #include <sys/kio.h>
+#include <sys/param.h>
 #include <sys/spinlock.h>
 #include <sys/string.h>
 #include <sys/types.h>
@@ -215,7 +216,7 @@ void kvminit(void)
     physmem_exclude_region((uintptr)stext, boot_freemem - (uintptr)stext);
 
     printk("kvminit: DMAP mapped %lu MB RAM in %d bank(s)\n",
-        physmem_size() >> 20, vm_phys_nsegs);
+        physmem_size() >> MB_SHIFT, vm_phys_nsegs);
 }
 
 static const uint16 parange_bits[] = {32, 36, 40, 42, 44, 48, 52, 56};
@@ -381,7 +382,7 @@ static uint64 kstack_base_va(int idx)
 }
 
 /* Caller holds kstack_lock. */
-static void kstack_unmap(uint64 base_va, int npages, struct pglist *free)
+static void kstack_unmap(uint64 base_va, int npages, struct kpage_list *free)
 {
     pte_t *pte;
 
@@ -405,7 +406,7 @@ static void kstack_unmap(uint64 base_va, int npages, struct pglist *free)
  */
 uint64 kstack_alloc(int idx)
 {
-    struct pglist free = {NULL};
+    struct kpage_list free = {NULL};
     uint64 base_va, va;
     int i;
     char *mem;
@@ -456,7 +457,7 @@ uint64 kstack_alloc(int idx)
  */
 void kstack_free(int idx)
 {
-    struct pglist free = {NULL};
+    struct kpage_list free = {NULL};
 
     acquire_spinlock(&kstack_lock);
     kstack_unmap(kstack_base_va(idx), KSTACK_PAGES, &free);
@@ -698,7 +699,7 @@ int uvmcopy(pte_t *src, pte_t *dst, uint64 sz)
  * p->sz directly.
  */
 uint64 uvmalloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
-    struct pglist *free)
+    struct kpage_list *free)
 {
     char *mem;
     uint64 a;
@@ -750,7 +751,8 @@ static uintptr pt_next(uintptr va, uintptr end, int shift)
     return (next < end) ? next : end;
 }
 
-static void unmap_l3(pte_t *l3, uintptr va, uintptr end, struct pglist *free)
+static void unmap_l3(pte_t *l3, uintptr va, uintptr end,
+    struct kpage_list *free)
 {
     pte_t *pte;
 
@@ -763,7 +765,8 @@ static void unmap_l3(pte_t *l3, uintptr va, uintptr end, struct pglist *free)
     }
 }
 
-static void unmap_l2(pte_t *l2, uintptr va, uintptr end, struct pglist *free)
+static void unmap_l2(pte_t *l2, uintptr va, uintptr end,
+    struct kpage_list *free)
 {
     uintptr next;
     pte_t *pte, *l3;
@@ -784,7 +787,8 @@ static void unmap_l2(pte_t *l2, uintptr va, uintptr end, struct pglist *free)
     }
 }
 
-static void unmap_l1(pte_t *l1, uintptr va, uintptr end, struct pglist *free)
+static void unmap_l1(pte_t *l1, uintptr va, uintptr end,
+    struct kpage_list *free)
 {
     uintptr next;
     pte_t *pte, *l2;
@@ -806,7 +810,8 @@ static void unmap_l1(pte_t *l1, uintptr va, uintptr end, struct pglist *free)
 }
 
 /* Unmap [va, end) and defer each page and emptied table, except the root. */
-static void unmap_l0(pte_t *l0, uintptr va, uintptr end, struct pglist *free)
+static void unmap_l0(pte_t *l0, uintptr va, uintptr end,
+    struct kpage_list *free)
 {
     uintptr next;
     pte_t *pte, *l1;
@@ -839,7 +844,7 @@ static void unmap_l0(pte_t *l0, uintptr va, uintptr end, struct pglist *free)
  * The caller invalidates the TLB, then frees the pages on free.
  */
 uint64 uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
-    struct pglist *free)
+    struct kpage_list *free)
 {
     uintptr va_start, va_end;
 

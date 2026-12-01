@@ -24,6 +24,7 @@
 #include <vm/physmem.h>
 #include <arch/mmu.h>
 #include <sys/kio.h>
+#include <sys/param.h>
 #include <sys/types.h>
 
 static struct region hwregions[MAX_HWCNT];
@@ -294,17 +295,19 @@ void physmem_print(void)
 
     for (i = 0; i < hwcnt; i++) {
         printk("physmem: bank %d: %#lx-%#lx (%lu MB)\n", i, hwregions[i].addr,
-            hwregions[i].addr + hwregions[i].size, hwregions[i].size >> 20);
+            hwregions[i].addr + hwregions[i].size,
+            hwregions[i].size >> MB_SHIFT);
     }
 
     for (i = 0; i < excnt; i++) {
         printk("physmem: reserved: %#lx-%#lx (%lu KB)\n", exregions[i].addr,
-            exregions[i].addr + exregions[i].size, exregions[i].size >> 10);
+            exregions[i].addr + exregions[i].size,
+            exregions[i].size >> KB_SHIFT);
     }
 
     for (i = 0; i < vm_phys_nsegs; i++) {
         printk("physmem: seg %d: %#lx-%#lx (%lu MB)\n", i,
             vm_phys_segs[i].start, vm_phys_segs[i].end,
-            (vm_phys_segs[i].end - vm_phys_segs[i].start) >> 20);
+            (vm_phys_segs[i].end - vm_phys_segs[i].start) >> MB_SHIFT);
     }
 }

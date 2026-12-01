@@ -18,17 +18,17 @@ char *kpage_alloc(void);
 void kpage_free(const char *vaddr);
 
 /*
- * A page the TLB may still reach waits on a pglist until the caller has
+ * A page the TLB may still reach waits on a kpage_list until the caller has
  * invalidated the TLB.
  */
 struct page;
 
-struct pglist {
+struct kpage_list {
     struct page *head;
 };
 
-void kpage_defer(struct pglist *list, const char *vaddr);
-void kpage_free_list(struct pglist *list);
+void kpage_defer(struct kpage_list *list, const char *vaddr);
+void kpage_free_list(struct kpage_list *list);
 
 void kpage_set_slab(void *va);
 int kpage_is_slab(void *va);

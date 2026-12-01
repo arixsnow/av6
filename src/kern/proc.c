@@ -296,7 +296,7 @@ void userinit(void)
 {
     struct proc *p;
     uintptr entry, sp;
-    uint64 sz, elf_size, *w;
+    uint64 sz, elf_size;
     char *stack;
     int pid, err;
 
@@ -327,13 +327,9 @@ void userinit(void)
         panic("userinit: stack mappages failed");
     }
 
-    sp = (sz + PGSIZE - 5 * sizeof(uint64)) & ~0xfUL;
-    w = (uint64 *)(stack + (sp - sz));
-    w[0] = 0; /* argc */
-    w[1] = 0; /* argv NULL */
-    w[2] = 0; /* envp NULL */
-    w[3] = 0; /* auxv AT_NULL type */
-    w[4] = 0; /* auxv value */
+    if (exec_build_stack(stack, sz, NULL, 0, 0, &sp) < 0) {
+        panic("userinit: no room for the initial stack");
+    }
 
     p->sz = sz + PGSIZE;
 
@@ -665,7 +661,7 @@ int fork(void)
 int growproc(int n)
 {
     struct proc *p = myproc();
-    struct pglist free = {NULL};
+    struct kpage_list free = {NULL};
     uint64 sz = p->sz;
 
     if (n > 0) {

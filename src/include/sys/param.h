@@ -11,4 +11,7 @@
 
 #define MSEC_PER_SEC 1000UL
 
+#define KB_SHIFT     10
+#define MB_SHIFT     20
+
 #endif /* _AV6_PARAM_H_ */

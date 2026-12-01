@@ -17,7 +17,7 @@
 static void kpage_defer_keeps_pages_allocated(struct ktest *t)
 {
     static char *got[DEFER_PROBES];
-    struct pglist free = {NULL};
+    struct kpage_list free = {NULL};
     char *a, *b;
     int i;
 
