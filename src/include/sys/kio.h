@@ -25,7 +25,6 @@
 #define KERN_DEBUG   7
 #define KERN_CONT    8
 
-void printk_init(void);
 void printk_level(int level, const char *format, ...) __printflike(2, 3);
 /* shorthand for KERN_INFO */
 void printk(const char *format, ...) __printflike(1, 2);

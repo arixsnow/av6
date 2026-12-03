@@ -26,7 +26,7 @@
 #include <sys/spinlock.h>
 #include <sys/types.h>
 
-static struct spinlock kmsg_lock;
+static struct spinlock kmsg_lock = SPINLOCK_INIT("kmsg");
 
 static struct kmsg_desc desc[KMSG_NDESC];
 static char textbuf[KMSG_TEXTSZ];
@@ -38,11 +38,6 @@ static uint32 thead; /* next free byte */
 static uint32 ttail; /* oldest live byte */
 static uint32 tused;
 static uint64 next_seq;
-
-void kmsg_init(void)
-{
-    init_spinlock(&kmsg_lock, "kmsg");
-}
 
 /* Retire the oldest record. Caller holds kmsg_lock and has checked ndesc. */
 static void kmsg_drop_oldest(void)

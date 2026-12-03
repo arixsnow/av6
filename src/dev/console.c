@@ -45,9 +45,10 @@ static struct {
     uint64 frame;
 } cons_rx_err;
 
-static struct spinlock cons_lock;     /* input ring */
-static struct spinlock cons_out_lock; /* the port, and cons_seq */
-static uint64 cons_seq;               /* next record to render: cons_out_lock */
+static struct spinlock cons_lock = SPINLOCK_INIT("cons"); /* input ring */
+/* the port, and cons_seq */
+static struct spinlock cons_out_lock = SPINLOCK_INIT("cons_out");
+static uint64 cons_seq; /* next record to render: cons_out_lock */
 
 static struct {
     char buf[INPUT_BUF_SIZE];
@@ -214,8 +215,6 @@ void console_init(void)
     cons.w = 0;
     cons.e = 0;
     uart_init();
-    init_spinlock(&cons_lock, "cons");
-    init_spinlock(&cons_out_lock, "cons_out");
 }
 
 void console_config(void)

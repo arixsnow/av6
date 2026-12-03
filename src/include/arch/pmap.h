@@ -35,6 +35,7 @@ void uvmfree(pte_t *pagetable);
 /* Address space switch */
 void switchuvm(uint16 asid, const pte_t *pagetable);
 void switchuvm_reserved(void);
+void idmap_retire(void);
 
 /* Cache maintenance */
 void icache_sync_page(void *page);

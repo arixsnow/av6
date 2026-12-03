@@ -7,6 +7,7 @@
 #include <sys/spinlock.h>
 #include <arch/arm64.h>
 #include <arch/cpu.h>
+#include <arch/memlayout.h>
 #include <sys/kassert.h>
 #include <sys/kio.h>
 #include <sys/types.h>
@@ -58,6 +59,9 @@ int holding_spinlock(struct spinlock *lk)
 
 void init_spinlock(struct spinlock *lk, const char *name)
 {
+    KASSERT((uintptr)name >= KERN_BASE,
+        "init_spinlock: %s before the MMU is on", name);
+
     lk->locked = 0;
     lk->name = name;
     lk->cpu = NULL;

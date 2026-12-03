@@ -69,6 +69,7 @@
  * AP[7:6]          - access permission
  * SH[9:8]          - shareability domain
  * AF[10]           - access flag (must be 1)
+ * nG[11]           - not global: the TLB entry matches one ASID only
  */
 #define PTE_ATTRINDX(n) ((uint64)(n) << 2)
 
@@ -82,6 +83,7 @@
 #define PTE_SH_INNER    (3UL << 8) /* Inner shareable */
 
 #define PTE_AF          (1UL << 10) /* Access Flag */
+#define PTE_NG          (1UL << 11) /* Not Global */
 
 /* Upper attributes */
 #define PTE_PXN (1UL << 53) /* Privileged eXecute Never */
@@ -221,10 +223,11 @@
  *      Inner shareable
  *      PXN: Kernel cannot execute user memory
  *      UXN clear: user CAN execute (for code pages)
+ *      nG: only the owning ASID matches the entry
  */
 #define PAGE_USER                                                           \
     (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL_TAGGED) | PTE_AP_RW_ALL \
-        | PTE_SH_INNER | PTE_AF | PTE_PXN)
+        | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN)
 
 /*
  * PAGE_KERNEL: a 4KB L3 kernel data page (kstack). Kernel RW, Normal cacheable,

@@ -375,13 +375,12 @@ static void exec_set_name(struct proc *p, const char *path)
  *
  *      Phase 2 (irrevocable, "swap-and-flush") : install the new
  *      pagetable on p, rest the trapframe so eret lands at the new
- *      _start, switchuvm() writes TTBR0, tlbi features flushes stale
- *      entries for the ASID, then we uvmfree the old pagetable.
+ *      _start, flush the ASID with the reserved TTBR0 installed, load the
+ *      new table, then uvmfree the old one.
  *
- * The TLB flush is mandatory between the TTBR0 write and the uvmfree
- * : exec keeps the same ASID, so old translations cached against
- * this ASID would otherwise point at pages uvmfree is about to release
- * back to kalloc.
+ * exec keeps the same ASID, so the flush comes before the new table is
+ * loaded. The TLB may otherwise hold an old and a new translation of one
+ * address, and the old one points at a page uvmfree is about to release.
  *
  * No locks needed : p->pagetable, p->sz, p->tf, p->name, p->asid
  * are private to the running proc, and no other CPU runs this proc
@@ -472,15 +471,9 @@ int exec(const char *path, uintptr uargv)
 
     exec_set_name(p, path);
 
-    /*
-     * Switch TTBR0 to the new pagetable, then invalidate this ASID's
-     * cached TLB entries before freeing the old pagetable's pages
-     * (exec keeps the same ASID, so old translations would otherwise
-     * alias the freed pages).
-     */
-
-    switchuvm(asid_num(p), p->pagetable);
+    switchuvm_reserved();
     asid_flush(p);
+    switchuvm(asid_num(p), p->pagetable);
     uvmfree(old_pagetable);
 
     return 0;

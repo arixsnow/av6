@@ -49,7 +49,7 @@ static pte_t l2_kstack[TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
 
 static pte_t *ptalloc(void);
 
-static struct spinlock kstack_lock;
+static struct spinlock kstack_lock = SPINLOCK_INIT("kstack");
 static bit_decl(kstack_slotmap, KSTACK_NSLOTS);
 static const int pt_shift[4] = {L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT};
 
@@ -187,8 +187,6 @@ static void dmap_bank(uint64 start_pa, uint64 end_pa)
 void kvminit(void)
 {
     int i;
-
-    init_spinlock(&kstack_lock, "kstack");
 
     memset(l0_table, 0x00, PGSIZE);
     memset(l1_table, 0x00, PGSIZE);
@@ -571,6 +569,7 @@ int mappages(pte_t *pagetable, uintptr va, uintptr pa, uint64 sz, uint64 perm)
     pte_t *pte;
 
     KASSERT(sz != 0, "mappages: sz == 0");
+    KASSERT(perm & PTE_NG, "mappages: global user mapping at va %#lx", va);
 
     a = PGROUNDDW(va);
     last = PGROUNDDW(va + sz - 1);
@@ -963,4 +962,14 @@ void switchuvm(uint16 asid, const pte_t *pagetable)
 void switchuvm_reserved(void)
 {
     switchuvm(ASID_RESERVED, l0_reserved);
+}
+
+/*
+ * Drop the boot identity map from TTBR0 and from this CPU's TLB. Its entries
+ * are global and share the user VA range, so this precedes any user table.
+ */
+void idmap_retire(void)
+{
+    switchuvm_reserved();
+    tlbi_vmalle1();
 }

@@ -46,8 +46,6 @@ struct kmsg_desc {
     uint8 flags;   /* KMSG_F_* */
 };
 
-void kmsg_init(void);
-
 /*
  * Append a record, dropping the oldest until both rings have room. Text past
  * KMSG_RECORD_MAX is truncated. Returns the seq now holding the text, or

@@ -91,7 +91,7 @@ _start:
      *      3. Jump to main at high VA (code goes through TTBR1)
      *
      * After this point, the kernel run entirely through TTBR1.
-     * TTBR0 identity map remains until replaced by user page tables.
+     * TTBR0 keeps the identity map until idmap_retire().
      */
 
     /* VBAR -> high VA */

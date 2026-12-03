@@ -136,7 +136,7 @@ void mpboot(void)
 
 void mpmain(void)
 {
-
+    idmap_retire();
     gic_inithart();
     timer_inithart();
 

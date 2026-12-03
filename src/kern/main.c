@@ -28,7 +28,6 @@
 void boot_init(void *dtb)
 {
     console_init();
-    printk_init();
     printk("AV6 [AArch64] booting...\n");
     dtb_init(dtb);
     kvminit();
@@ -38,6 +37,7 @@ void boot_init(void *dtb)
 void main(void)
 {
     uart_remap();
+    idmap_retire();
     kinit();
     kmem_init();
     kmalloc_init();
@@ -56,7 +56,6 @@ void main(void)
     ktest_run_all();
 #endif
 
-    switchuvm_reserved();
     daif_procctx();
     printk("BSP: enabling scheduler...\n");
     scheduler();

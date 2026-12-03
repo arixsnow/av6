@@ -36,11 +36,6 @@ void vprintk(int level, const char *format, va_list arglist)
     console_flush_upto(seq);
 }
 
-void printk_init(void)
-{
-    kmsg_init();
-}
-
 void printk_level(int level, const char *format, ...)
 {
     va_list arglist;
