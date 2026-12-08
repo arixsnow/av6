@@ -64,6 +64,15 @@ static void load_thread(void)
     }
 }
 
+/* Needs EL2=1, so that hvc reaches the EL2 vectors. */
+static void panic_el2_trap(struct ktest *t)
+{
+    ktest_expect_output(t, "unexpected trap to EL2");
+
+    asm volatile("hvc #0x7f" ::: "memory");
+}
+KTEST_SCENARIO(panic_el2_trap);
+
 static void panic_load(struct ktest *t)
 {
     int i, up = 0;

@@ -17,7 +17,7 @@ SRCDIR := src
 
 BUILDROOT := build
 builddir = $(BUILDROOT)$(if $(1),-ktest)$(if $(2),-nodebug)
-BUILDDIR := $(call builddir,$(KTEST),$(NODEBUG))
+BUILDDIR := $(call builddir,$(KTEST),$(NODEBUG))$(if $(DIRTY),-dirty)
 
 INCLDIR := $(SRCDIR)/include
 USERDIR := $(SRCDIR)/user
@@ -48,6 +48,7 @@ ASSYM_S := $(BUILDDIR)/include/assym.s
 CFLAGS := -std=gnu17 -Wall -Wextra $(WERROR) -ffreestanding -nostdinc \
 			-nostdlib -mgeneral-regs-only -march=armv9-a+memtag \
 			-I $(INCLDIR) -I $(BUILDDIR)/include -include av6_config.h -MMD -MP
+AFLAGS = $(if $(DIRTY),-Wa$(comma)--defsym$(comma)AV6_DIRTY=1)
 LDFLAGS := -nostdlib -T $(SRCDIR)/kernel.ld --defsym=NCPU_MAX=$(NCPU_MAX)
 
 BINNAME := $(BUILDDIR)/$(NAME).bin
@@ -81,7 +82,7 @@ $(ASSYM_S) : $(INCLDIR)/arch/assym.h
 	@mkdir -p $(@D)
 	$(E) '  GEN       $@'
 	@echo '/* Generated from arch/assym.h -- do not edit. */' > $@
-	@sed -n 's|^#define[[:space:]]\{1,\}\([A-Z_0-9]\{1,\}\)[[:space:]]\{1,\}\([0-9]\{1,\}\)[[:space:]]*\(/\*.*\)\{0,1\}$$|.equ \1, \2|p' $< >> $@
+	@sed -n 's|^#define[[:space:]]\{1,\}\([A-Z_0-9]\{1,\}\)[[:space:]]\{1,\}\([0-9][0-9a-fA-Fx]*\)[[:space:]]*\(/\*.*\)\{0,1\}$$|.equ \1, \2|p' $< >> $@
 
 # Order-only: the header must exist before the first compile. After than the .d
 # files carry the real dependency, and that is what triggers rebuilds.
@@ -120,7 +121,7 @@ $(BUILDDIR)/%.o : $(SRCDIR)/%.c
 $(BUILDDIR)/%.o : $(SRCDIR)/%.s
 	@mkdir -p $(dir $@)
 	$(E) '  AS        $@'
-	$(Q)$(CC) $(CFLAGS) -o $@ -c $<
+	$(Q)$(CC) $(CFLAGS) $(AFLAGS) -o $@ -c $<
 
 # The command the C rule above runs for each source, for clangd and
 # clang-tidy. Rewritten on every build, replaced only when it changes.
@@ -165,6 +166,7 @@ clean distclean :
 # QEMU : emulator binary
 # CPUS : virtual CPU count (-smp)
 # MEM : RAM in GiB (-m)
+# EL2 : set to enter the kernel at EL2, as most firmware does
 QEMU ?= qemu-system-aarch64
 CPUS ?= 4
 MEM ?= 1
@@ -172,7 +174,7 @@ MEM ?= 1
 run: build
 	$(E) '  BOOT    $(BINNAME)'
 	$(E) 'BOOTING  $(KNAME)  (smp=$(CPUS) mem=$(MEM)G)'
-	$(Q)$(QEMU) -M virt,mte=on,gic-version=3 -cpu neoverse-n2 -smp $(CPUS) -m $(MEM)G -nographic -kernel $(BINNAME)
+	$(Q)$(QEMU) -M virt,mte=on,gic-version=3$(if $(EL2),$(comma)virtualization=on) -cpu neoverse-n2 -smp $(CPUS) -m $(MEM)G -nographic -kernel $(BINNAME)
 
 # Boot a KTEST=1 kernel and let the host judge the KTRF it printed.
 check:
@@ -181,7 +183,7 @@ check:
 # Internal
 check-run: build
 	$(Q)test -n "$(KTEST)" || { echo '  check-run is internal, use: make check'; exit 1; }
-	$(Q)tools/runtests.sh $(if $(SCENARIO),--scenario $(SCENARIO)) $(BINNAME) $(CPUS) $(MEM)
+	$(Q)tools/runtests.sh $(if $(EL2),--el2) $(if $(SCENARIO),--scenario $(SCENARIO)) $(BINNAME) $(CPUS) $(MEM)
 
 # Fail on source layout the style rules reject.
 check-style:

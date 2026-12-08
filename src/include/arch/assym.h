@@ -43,4 +43,6 @@
 #define OVERFLOW_STACK_SHIFT 12
 #define OVERFLOW_STACK_SIZE  (1 << OVERFLOW_STACK_SHIFT)
 
+#define SCTLR_EL1_OFF        0x30700800
+
 #endif /* _AV6_ASSYM_H_ */

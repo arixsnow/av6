@@ -19,6 +19,28 @@
  *      mpentry     - secondary CPUs, called via PSCI CPU_ON
  */
 
+/* PSTATE for EL1h with D, A, I and F masked. */
+.equ SPSR_EL1H, 0x3c5
+
+/* SCTLR_EL2: MMU and caches off, the RES1 bits set. */
+.equ SCTLR_EL2_OFF, 0x30c50830
+
+/* HCR_EL2: ATA | API | APK | E2H | RW. TGE is 0: the kernel runs at EL1. */
+.equ HCR_EL2_63_48, 0x0100
+.equ HCR_EL2_47_32, 0x0304
+.equ HCR_EL2_31_16, 0x8000
+
+/* CPTR_EL2 with E2H = 1: FPEN and ZEN don't trap. CPACR_EL1 decides. */
+.equ CPTR_EL2_NOTRAP, 0x330000
+
+/* CNTHCTL_EL2 with E2H = 1: EL1PCTEN and EL1PTEN. */
+.equ CNTHCTL_EL2_EL1, 0xc00
+
+/* ICC_SRE_EL2: SRE and Enable. */
+.equ ICC_SRE_EL2_EL1, 0x9
+
+.include "assym.s"
+
 .section .text.boot
 .global _start
 .global mpentry
@@ -161,55 +183,221 @@ mpentry:
 .size mpentry, . - mpentry
 
 /*
- * el_setup: return to the caller (address in x30) executing at EL1 with a
- * known PSTATE, configuring the EL1 world on the way down if we entered at
- * EL2. Entry above EL2 does not return. Clobbers x0, preserves the rest.
+ * el_setup: return to the caller (address in x30) at EL1 with a known PSTATE
+ * and every register that can trap it set. They reset UNKNOWN. Entry
+ * above EL2 does not return. Clobbers x0 to x2, preserves the rest.
  */
 el_setup:
     mrs     x0, CurrentEL
     cmp     x0, #(3 << 2)
     b.hs    el_unsupported
     cmp     x0, #(2 << 2)
-    b.ne    1f
+    b.eq    el2_setup
 
-    /* EL1 executes AArch64, no VHE, no EL2 traps (HCR_EL2.RW = bit 31) */
-    movz    x0, #0x8000, lsl #16
-    msr     hcr_el2, x0
+    /* EL1, MMU off. eret to ourselves to set PSTATE. */
+.ifdef AV6_DIRTY
+    /* DIRTY=1 test build: junk that firmware is free to leave here. */
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
+    mov     x0, #0x3ff
+    msr     cntkctl_el1, x0
+    mov     w0, #0x2000
+    msr     mdscr_el1, x0
+.endif
+    mov     w0, #(SCTLR_EL1_OFF & 0xffff)
+    movk    w0, #(SCTLR_EL1_OFF >> 16), lsl #16
+    msr     sctlr_el1, x0
+    isb
+    mov     x0, #SPSR_EL1H
+    msr     spsr_el1, x0
+    adr     x0, el1_enter
+    msr     elr_el1, x0
+    eret
+
+el2_setup:
+.ifdef AV6_DIRTY
+    mrs     x0, mpidr_el1
+    and     x0, x0, #0xff
+    add     x0, x0, #5
+    lsl     x0, x0, #48
+    msr     vttbr_el2, x0
+    mov     x0, #0xffff
+    msr     hstr_el2, x0
+    msr     cnthctl_el2, xzr
+    mov     x0, #-1
+    msr     mdcr_el2, x0
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
+    mov     x0, #0x3ff
+    msr     cntkctl_el1, x0
+    mov     w0, #0x2000
+    msr     mdscr_el1, x0
+    mov     x0, #1
+    msr     sctlr_el1, x0
+.endif
+    mov     w0, #(SCTLR_EL2_OFF & 0xffff)
+    movk    w0, #(SCTLR_EL2_OFF >> 16), lsl #16
+    msr     sctlr_el2, x0
     isb
 
-    mrs     x0, cptr_el2
-    bic     x0, x0, #(1 << 10)
-    bic     x0, x0, #(1 << 8)
+    movz    x0, #HCR_EL2_63_48, lsl #48
+    movk    x0, #HCR_EL2_47_32, lsl #32
+    movk    x0, #HCR_EL2_31_16, lsl #16
+    msr     hcr_el2, x0
+    isb
+    /* A cached E2H may outlive the write. */
+    tlbi    alle2
+    dsb     nsh
+    isb
+
+    adr     x0, el2_vectors
+    msr     vbar_el2, x0
+
+    /* VMID 0, so broadcast TLBIs reach every CPU. */
+    msr     vttbr_el2, xzr
+
+    mov     w0, #(CPTR_EL2_NOTRAP >> 16)
+    lsl     w0, w0, #16
     msr     cptr_el2, x0
+    msr     hstr_el2, xzr
 
     mrs     x0, midr_el1
     msr     vpidr_el2, x0
     mrs     x0, mpidr_el1
     msr     vmpidr_el2, x0
 
-    mrs     x0, cnthctl_el2
-    orr     x0, x0, #0x03
+    mov     x0, #CNTHCTL_EL2_EL1
     msr     cnthctl_el2, x0
     msr     cntvoff_el2, xzr
 
-    mrs     x0, icc_sre_el2
-    orr     x0, x0, #1
-    orr     x0, x0, #(1 << 3)
+    /* HPMN covers every counter, so EL1 owns them all. */
+    mrs     x1, id_aa64dfr0_el1
+    ubfx    x1, x1, #8, #4              /* PMUVer */
+    mov     x0, xzr
+    cbz     x1, 1f
+    cmp     x1, #0xf
+    b.eq    1f
+    mrs     x0, pmcr_el0
+    ubfx    x0, x0, #11, #5             /* N */
+1:  msr     mdcr_el2, x0
+
+    mov     x0, #ICC_SRE_EL2_EL1
     msr     icc_sre_el2, x0
     isb
+    msr     ich_hcr_el2, xzr
 
-    mov     x0, #0x3c5
+    /* The rest exists only if the ID registers say so. */
+    mrs     x1, id_aa64mmfr1_el1
+    ubfx    x1, x1, #40, #4             /* HCX */
+    cbz     x1, 1f
+    msr     s3_4_c1_c2_2, xzr           /* HCRX_EL2 */
+1:  mrs     x1, id_aa64mmfr0_el1
+    ubfx    x1, x1, #56, #4             /* FGT */
+    cbz     x1, 2f
+    msr     s3_4_c1_c1_4, xzr           /* HFGRTR_EL2 */
+    msr     s3_4_c1_c1_5, xzr           /* HFGWTR_EL2 */
+    msr     s3_4_c1_c1_6, xzr           /* HFGITR_EL2 */
+    msr     s3_4_c3_c1_4, xzr           /* HDFGRTR_EL2 */
+    msr     s3_4_c3_c1_5, xzr           /* HDFGWTR_EL2 */
+    mrs     x2, id_aa64pfr0_el1
+    ubfx    x2, x2, #44, #4             /* AMU */
+    cbz     x2, 1f
+    msr     s3_4_c3_c1_6, xzr           /* HAFGRTR_EL2 */
+1:  cmp     x1, #2
+    b.lo    2f
+    msr     s3_4_c3_c1_2, xzr           /* HFGRTR2_EL2 */
+    msr     s3_4_c3_c1_3, xzr           /* HFGWTR2_EL2 */
+    msr     s3_4_c3_c1_7, xzr           /* HFGITR2_EL2 */
+    msr     s3_4_c3_c1_0, xzr           /* HDFGRTR2_EL2 */
+    msr     s3_4_c3_c1_1, xzr           /* HDFGWTR2_EL2 */
+2:  mrs     x1, id_aa64pfr0_el1
+    ubfx    x1, x1, #40, #4             /* MPAM */
+    mrs     x2, id_aa64pfr1_el1
+    ubfx    x2, x2, #16, #4             /* MPAM_frac */
+    orr     x1, x1, x2
+    cbz     x1, 1f
+    msr     s3_4_c10_c5_0, xzr          /* MPAM2_EL2 */
+
+    /* With E2H = 1 the name SCTLR_EL1 reaches SCTLR_EL2. */
+1:  mov     w0, #(SCTLR_EL1_OFF & 0xffff)
+    movk    w0, #(SCTLR_EL1_OFF >> 16), lsl #16
+    msr     sctlr_el12, x0
+    mov     x0, #SPSR_EL1H
     msr     spsr_el2, x0
-    msr     elr_el2, x30
+    adr     x0, el1_enter
+    msr     elr_el2, x0
+    isb
     eret
 
-1:
-    mov     x0, #0x3c5
-    msr     spsr_el1, x0
-    msr     elr_el1, x30
-    eret
+el1_enter:
+    msr     cpacr_el1, xzr
+    msr     mdscr_el1, xzr
+    msr     cntkctl_el1, xzr
+    msr     contextidr_el1, xzr
+    msr     tpidr_el0, xzr
+    msr     tpidrro_el0, xzr
+    mrs     x0, id_aa64dfr0_el1
+    ubfx    x0, x0, #8, #4              /* PMUVer */
+    cbz     x0, 1f
+    cmp     x0, #0xf
+    b.eq    1f
+    msr     pmuserenr_el0, xzr
+1:  isb
+    ret
 
 .size el_setup, . - el_setup
+
+/*
+ * The EL2 vectors. HCR_EL2 routes nothing here, so every entry is unexpected.
+ * A trap from EL0 goes back to EL1 as an Undefined Instruction. A trap from EL1
+ * is reported by el2_report().
+ */
+.balign 2048
+el2_vectors:
+.rept 8
+    .balign 128
+    b       el2_stuck
+.endr
+.rept 8
+    .balign 128
+    b       el2_trap
+.endr
+
+el2_trap:
+    msr     tpidr_el2, x3
+    mrs     x3, spsr_el2
+    tst     x3, #0xf
+    b.eq    el2_trap_user
+
+    mrs     x0, esr_el2
+    mrs     x1, elr_el2
+    mrs     x2, far_el2
+    mrs     x3, sctlr_el12
+    tbz     x3, #0, el2_stuck
+    ldr     x3, =el2_report
+    msr     elr_el2, x3
+    mov     x3, #SPSR_EL1H
+    msr     spsr_el2, x3
+    eret
+
+el2_trap_user:
+    msr     spsr_el12, x3
+    mrs     x3, elr_el2
+    msr     elr_el12, x3
+    mov     w3, #(1 << 25)              /* EC 0, IL */
+    msr     esr_el12, x3
+    mrs     x3, vbar_el12
+    add     x3, x3, #0x400              /* lower EL, AArch64, synchronous */
+    msr     elr_el2, x3
+    mov     x3, #SPSR_EL1H
+    msr     spsr_el2, x3
+    mrs     x3, tpidr_el2
+    eret
+
+/* x0 = ESR_EL2, x1 = ELR_EL2, x2 = FAR_EL2 for a trap from EL1. */
+el2_stuck:
+    wfe
+    b       el2_stuck
 
 el_unsupported:
     wfe

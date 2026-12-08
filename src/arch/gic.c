@@ -181,7 +181,7 @@ static void gic_wait_rwp(void)
 
     freq = read_cntfrq();
     spins = GIC_RWP_SPINS;
-    deadline = (freq != 0) ? read_cntfrq() + freq : 0;
+    deadline = (freq != 0) ? read_cntpct() + freq : 0;
 
     while (gicd_read32(GICD_CTLR) & GICD_CTLR_RWP) {
         if (freq != 0) {

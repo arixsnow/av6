@@ -10,6 +10,7 @@
 
 #include <arch/assym.h>
 #include <arch/cpu.h>
+#include <arch/mmu.h>
 #include <arch/trapframe.h>
 #include <sys/kassert.h>
 
@@ -36,3 +37,4 @@ CTASSERT(offsetof(struct context, x29) == CTX_X29, "CTX_X29");
 CTASSERT(offsetof(struct context, x30) == CTX_X30, "CTX_X30");
 CTASSERT(offsetof(struct context, sp) == CTX_SP, "CTX_SP");
 CTASSERT(sizeof(struct context) == CTX_SP + 8, "struct context size");
+CTASSERT(SCTLR_EL1_OFF == SCTLR_EL1_BASE, "SCTLR_EL1_OFF");

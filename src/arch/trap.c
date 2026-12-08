@@ -271,6 +271,13 @@ void trap_unknown(uint64 esr, uint64 elr, uint64 far)
     panic("unhandled exception");
 }
 
+/* The EL2 vectors return here when EL1 trapped to EL2 */
+void el2_report(uint64 esr, uint64 elr, uint64 far)
+{
+    panic("unexpected trap to EL2: ESR=0x%016lx ELR=0x%016lx FAR=0x%016lx", esr,
+        elr, far);
+}
+
 /*
  * handle_stack_overflow - last-resort report for a kernel-stack overflow.
  *

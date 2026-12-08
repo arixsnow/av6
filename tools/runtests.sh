@@ -22,7 +22,7 @@
 #
 # Usage:
 #
-#   tools/runtests.sh [--scenario NAME] <kernel.bin> [cpus] [mem_GiB]
+#   tools/runtests.sh [--el2] [--scenario NAME] <kernel.bin> [cpus] [mem_GiB]
 #   make check
 #
 # Exit: 0 everything passed
@@ -31,7 +31,7 @@
 #         crash before the tests)
 #
 # Note:
-#   --scenario NAME makes the kernel panic.
+#   --scenario NAME makes the kernel panic. --el2 enters it at EL2.
 
 set -u -o pipefail
 
@@ -42,6 +42,7 @@ DEADLINE=100                # 100 * 0.1s : POLLING
 BANNER='AV6 \[AArch64\] booting'
 
 SCENARIO=""
+EL2=""
 BIN=""
 CPUS=4
 MEM=1
@@ -93,13 +94,14 @@ verdict() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --scenario) SCENARIO="${2:?--scenario needs a name}"; shift 2 ;;
+        --el2) EL2=",virtualization=on"; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) die "unknown flag: $1 (see --help)" ;;
         *) break ;;
     esac
 done
 
-BIN="${1:?usage: $0 [--scenario NAME] <kernel.bin> [cpus] [mem_GiB]}"
+BIN="${1:?usage: $0 [--el2] [--scenario NAME] <kernel.bin> [cpus] [mem_GiB]}"
 CPUS="${2:-4}"
 MEM="${3:-1}"
 
@@ -123,12 +125,12 @@ LOG="${BIN%.bin}".ktrf.log
     echo "# runtests $(date -Is)"
     echo "# qemu: $("$QEMU" -version | head -1)"
     echo "# image: $BIN ($(stat -c '%s bytes, %y' "$BIN"))"
-    echo "# smp=$CPUS mem=${MEM}G scenario=${SCENARIO:-none}"
+    echo "# smp=$CPUS mem=${MEM}G el2=${EL2:+yes} scenario=${SCENARIO:-none}"
 } >"$LOG"
 
 info "booting $BIN (smp=$CPUS mem=${MEM}G)${SCENARIO:+ scenario=$SCENARIO}"
 
-"$QEMU" -M virt,mte=on,gic-version=3 -cpu neoverse-n2 \
+"$QEMU" -M "virt,mte=on,gic-version=3$EL2" -cpu neoverse-n2 \
     -smp "$CPUS" -m "${MEM}G" -nographic -kernel "$BIN" \
     >>"$LOG" 2>&1 </dev/null &
 QEMU_PID=$!

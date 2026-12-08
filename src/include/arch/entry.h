@@ -28,6 +28,7 @@ void trap_serror(struct trapframe *tf, uint64 esr, uint64 far);
 void trap_fiq(struct trapframe *tf, uint64 esr, uint64 far);
 void trap_unknown(uint64 esr, uint64 elr, uint64 far);
 void handle_stack_overflow(uint64 sp);
+void el2_report(uint64 esr, uint64 elr, uint64 far);
 
 extern char overflow_stack[NCPU_MAX][OVERFLOW_STACK_SIZE];
 
