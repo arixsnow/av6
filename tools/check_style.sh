@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026, Arka Mondal
-#
 # SPDX-License-Identifier: BSD-3-Clause
+#
+# Copyright (c) 2026, Arka Mondal. All rights reserved.
+# Use of this source code is governed by a BSD-style license that
+# can be found in the LICENSE file.
 #
 # check_style.sh - fail on source layout the style rules reject
 #
@@ -47,37 +49,43 @@ case $? in
 esac
 
 spdx='SPDX-License-Identifier: BSD-3-Clause'
-copyright='Copyright [(]c[)] [0-9]{4}(-[0-9]{4})?, [^ ]'
+copyright='Copyright [(]c[)] [0-9]{4}(-[0-9]{4})?, [^ ].* All rights reserved[.]$'
+use1='Use of this source code is governed by a BSD-style license that'
+use2='can be found in the LICENSE file.'
 
 while IFS= read -r -d '' f; do
     case $f in
     LICENSE | README.md | .gitignore | .git-blame-ignore-revs) continue ;;
+    .clang-format | .clang-tidy | */.clang-tidy | .editorconfig) continue ;;
     *.c | *.h | *.s | *.ld | *.lds) style='block' ;;
     *.sh | *.mk | Makefile) style='hash' ;;
-    .clang-format | .clang-tidy | */.clang-tidy | .editorconfig) style='hash' ;;
     *)
         echo "$f: no license header rule for this kind of file" >&2
         status=1
         continue
         ;;
     esac
-    awk -v style="$style" -v spdx="$spdx" -v copy="$copyright" '
+    awk -v style="$style" -v spdx="$spdx" -v copy="$copyright" \
+        -v use1="$use1" -v use2="$use2" '
         NR == 1 && style == "hash" && /^#!/ { off = 1; next }
         { n = NR - off }
         style == "block" {
-            if (n == 1) ok = ($0 == "/*")
-            if (n == 2) ok = ok && ($0 ~ "^ [*] " copy)
-            if (n == 3) ok = ok && ($0 == " *")
-            if (n == 4) ok = ok && ($0 == " * " spdx)
-            if (n == 5) { ok = ok && ($0 == " */"); done = 1; exit }
+            if (n == 1) ok = ($0 == "/* " spdx " */")
+            if (n == 2) ok = ok && ($0 == "/*")
+            if (n == 3) ok = ok && ($0 ~ "^ [*] " copy)
+            if (n == 4) ok = ok && ($0 == " * " use1)
+            if (n == 5) ok = ok && ($0 == " * " use2)
+            if (n == 6) { ok = ok && ($0 == " */"); done = 1; exit }
         }
         style == "hash" {
-            if (n == 1) ok = ($0 ~ "^# " copy)
+            if (n == 1) ok = ($0 == "# " spdx)
             if (n == 2) ok = ok && ($0 == "#")
-            if (n == 3) { ok = ok && ($0 == "# " spdx); done = 1; exit }
+            if (n == 3) ok = ok && ($0 ~ "^# " copy)
+            if (n == 4) ok = ok && ($0 == "# " use1)
+            if (n == 5) { ok = ok && ($0 == "# " use2); done = 1; exit }
         }
         END { exit !(ok && done) }' "$f" || {
-        echo "$f: license header is not the copyright and SPDX block" >&2
+        echo "$f: license header is not the SPDX and copyright block" >&2
         status=1
     }
 done < <(git ls-files -z)

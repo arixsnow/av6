@@ -1,7 +1,3 @@
-# Copyright (c) 2026, Arka Mondal
-#
-# SPDX-License-Identifier: BSD-3-Clause
-
 # Needs clang-tidy 23. Run it with make tidy.
 
 Checks:
