@@ -43,6 +43,10 @@ struct fdt_irq {
     uint32 cells[FDT_MAX_IRQ_ARGS];
 };
 
+#define FDT_HEADER_SIZE 40
+#define FDT_ALIGN       8
+
+uint32 fdt_totalsize(const void *blob);
 void fdt_open(struct fdt *fdt, const void *blob);
 
 /* Iterators return 0 when there is nothing left. */

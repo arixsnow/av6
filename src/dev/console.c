@@ -49,7 +49,8 @@ static struct {
 static struct spinlock cons_lock = SPINLOCK_INIT("cons"); /* input ring */
 /* the port, and cons_seq */
 static struct spinlock cons_out_lock = SPINLOCK_INIT("cons_out");
-static uint64 cons_seq; /* next record to render: cons_out_lock */
+static uint64 cons_seq;    /* next record to render: cons_out_lock */
+static bool cons_attached; /* cons_out_lock */
 
 static struct {
     char buf[INPUT_BUF_SIZE];
@@ -132,6 +133,10 @@ static void console_drain(uint64 end)
     char buf[KMSG_RECORD_MAX];
     uint64 first;
 
+    if (!cons_attached) {
+        return;
+    }
+
     while (cons_seq < end) {
         if (kmsg_read(cons_seq, &d, buf) < 0) {
             first = kmsg_first_seq();
@@ -210,12 +215,19 @@ static void console_echo(char c)
     }
 }
 
-void console_init(void)
+/* Attach the UART at uart, then print what was logged before it. */
+void console_init(uintptr uart)
 {
     cons.r = 0;
     cons.w = 0;
     cons.e = 0;
-    uart_init();
+    uart_init(uart);
+
+    acquire_spinlock(&cons_out_lock);
+    cons_attached = true;
+    release_spinlock(&cons_out_lock);
+
+    console_flush();
 }
 
 void console_config(void)

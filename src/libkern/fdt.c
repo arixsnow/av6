@@ -17,6 +17,7 @@
  */
 
 #include <sys/fdt.h>
+#include <sys/kassert.h>
 #include <sys/kio.h>
 #include <sys/string.h>
 #include <sys/types.h>
@@ -43,6 +44,8 @@ struct fdt_header {
     uint32 size_dt_strings;
     uint32 size_dt_struct;
 };
+
+CTASSERT(sizeof(struct fdt_header) == FDT_HEADER_SIZE, "FDT_HEADER_SIZE");
 
 struct fdt_tag {
     uint32 type;
@@ -176,6 +179,18 @@ static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
     }
 
     return p;
+}
+
+/* The size of the blob, or 0 if it does not start with the magic. */
+uint32 fdt_totalsize(const void *blob)
+{
+    const struct fdt_header *header = blob;
+
+    if (fdt32(header->magic) != FDT_MAGIC) {
+        return 0;
+    }
+
+    return fdt32(header->totalsize);
 }
 
 void fdt_open(struct fdt *fdt, const void *blob)

@@ -17,9 +17,7 @@
 #include <sys/types.h>
 
 /* entry.s */
-void boot_init(void *dtb);
-void main(void);
-void mpboot(void);
+void main(uintptr dtb_pa);
 
 /* vectors.s */
 void trap_sync(struct trapframe *tf, uint64 esr, uint64 far);

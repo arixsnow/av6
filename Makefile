@@ -19,7 +19,7 @@ SRCDIR := src
 
 BUILDROOT := build
 builddir = $(BUILDROOT)$(if $(1),-ktest)$(if $(2),-nodebug)
-BUILDDIR := $(call builddir,$(KTEST),$(NODEBUG))$(if $(DIRTY),-dirty)
+BUILDDIR := $(call builddir,$(KTEST),$(NODEBUG))$(if $(DIRTY),-dirty)$(if $(LOADOFF),-load$(LOADOFF))
 
 INCLDIR := $(SRCDIR)/include
 USERDIR := $(SRCDIR)/user
@@ -51,6 +51,7 @@ CFLAGS := -std=gnu17 -Wall -Wextra $(WERROR) -ffreestanding -nostdinc \
 			-nostdlib -mgeneral-regs-only -march=armv9-a+memtag \
 			-I $(INCLDIR) -I $(BUILDDIR)/include -include av6_config.h -MMD -MP
 AFLAGS = $(if $(DIRTY),-Wa$(comma)--defsym$(comma)AV6_DIRTY=1)
+AFLAGS += $(if $(LOADOFF),-Wa$(comma)--defsym$(comma)AV6_TEXT_OFFSET=$(LOADOFF))
 LDFLAGS := -nostdlib -T $(SRCDIR)/kernel.ld --defsym=NCPU_MAX=$(NCPU_MAX)
 
 BINNAME := $(BUILDDIR)/$(NAME).bin

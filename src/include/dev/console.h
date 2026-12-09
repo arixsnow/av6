@@ -10,7 +10,7 @@
 
 #include <sys/types.h>
 
-void console_init(void);
+void console_init(uintptr uart);
 void console_config(void);
 uint32 console_rx_error(uint32 dr);
 void console_intr(void);

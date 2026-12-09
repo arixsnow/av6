@@ -32,8 +32,6 @@
 #include <vm/kmem.h>
 #include <vm/physmem.h>
 
-extern char end[];
-
 /* Page flags */
 #define PG_UNUSED 0 /* not on any list */
 #define PG_FREE   1 /* on freelist, available */

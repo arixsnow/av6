@@ -10,11 +10,11 @@
 #include <arch/dtb.h>
 #include <arch/entry.h>
 #include <arch/gic.h>
+#include <arch/platform.h>
 #include <arch/pmap.h>
 #include <arch/smp.h>
 #include <arch/timer.h>
 #include <dev/console.h>
-#include <dev/uart.h>
 #include <sys/intr.h>
 #include <sys/kio.h>
 #include <sys/proc.h>
@@ -26,19 +26,18 @@
 #include <tests/ktest.h>
 #endif
 
-void boot_init(void *dtb)
+void main(uintptr dtb_pa)
 {
-    console_init();
-    printk("AV6 [AArch64] booting...\n");
-    dtb_init(dtb);
-    kvminit();
-    kvminithart();
-}
-
-void main(void)
-{
-    uart_remap();
     idmap_retire();
+    printk("AV6 [AArch64] booting...\n");
+    kvminithart();
+
+    dtb_open(dtb_pa);
+    dtb_console();
+    console_init((uintptr)mapdev(platform.uart_base, platform.uart_size));
+    dtb_init();
+
+    kvminit();
     kinit();
     kmem_init();
     kmalloc_init();

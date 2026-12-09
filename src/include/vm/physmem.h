@@ -67,10 +67,7 @@ bool physmem_excluded(uint64 pa, uint64 size);
  */
 void physmem_avail(void);
 
-/*
- * Segment containing pa, or NULL. Linear scan, the runtime count 1 (QEMU virt)
- * to 4 (a real board).
- */
+/* Segment containing pa, or NULL. Linear scan: a board has few segments. */
 struct vm_phys_seg *physmem_seg(uint64 pa);
 
 uint64 physmem_size(void);  /* usable bytes. holes and exclusions omitted */

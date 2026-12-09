@@ -12,7 +12,7 @@
 #include <sys/types.h>
 
 /*
- * PL011 URT on QEMU virt machine
+ * PL011 UART
  *
  * Base address and INTID come from the device tree. (struct platform)
  */
@@ -72,10 +72,9 @@
 #define UART_PIDR2_REV_SHIFT 4
 #define UART_PIDR2_REV_MASK  0xF
 
-void uart_init(void);
+void uart_init(uintptr base);
 void uart_config(uint32 uartclk);
 void uart_putc(char c);
 int uart_getc(void);
-void uart_remap(void);
 
 #endif /* _AV6_UART_H_ */

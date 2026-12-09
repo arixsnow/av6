@@ -20,6 +20,7 @@
 #include <arch/gic.h>
 #include <arch/memlayout.h>
 #include <arch/platform.h>
+#include <arch/pmap.h>
 #include <sys/fdt.h>
 #include <sys/kio.h>
 #include <sys/string.h>
@@ -31,6 +32,9 @@
 #define DT_INTR_PPI      1
 
 #define DT_TIMER_PHYS_NS 1
+
+/* The boot protocol allows no more. */
+#define DTB_SIZE_MAX (2UL << 20)
 
 /* Runtime hardware parameters */
 int ncpus;
@@ -45,6 +49,7 @@ static int nbanks;
 static int boot_found;
 static int cpu_overflow;
 static uint32 uart_clk_phandle;
+static struct fdt boot_fdt;
 
 /* A non-zero fourth cell names a PPI partition, which AV6 does not support. */
 uint32 dtb_intid(const struct fdt *fdt, const struct fdt_irq *irq)
@@ -249,11 +254,12 @@ static void dtb_parse_timer(const struct fdt *fdt, const struct fdt_node *node)
 static void dtb_parse_uart(const struct fdt *fdt, const struct fdt_node *node)
 {
     struct fdt_irq irq;
-    uint64 base;
+    uint64 base, size;
     uint32 v;
 
-    if (fdt_translate_reg(fdt, node, 0, &base, NULL)) {
+    if (fdt_translate_reg(fdt, node, 0, &base, &size)) {
         platform.uart_base = (uintptr)base;
+        platform.uart_size = size;
     }
 
     if (fdt_prop_u32(fdt, node, "clock-frequency", &v)) {
@@ -292,7 +298,7 @@ int dtb_is_console(const struct fdt *fdt, const struct fdt_node *node)
 }
 
 /* serial0 stands in only when stdout-path names nothing */
-static int dtb_console(const struct fdt *fdt, struct fdt_node *node)
+static int dtb_console_node(const struct fdt *fdt, struct fdt_node *node)
 {
     struct fdt_node chosen;
     const char *path = NULL;
@@ -316,46 +322,70 @@ static int dtb_console(const struct fdt *fdt, struct fdt_node *node)
         && dtb_is_console(fdt, node);
 }
 
-void dtb_init(void *dtb)
+/* The header is mapped first, because it holds the size of the rest. */
+void dtb_open(uintptr pa)
 {
-    struct fdt fdt;
-    struct fdt_node node, clk, console;
-    int ok;
+    uint32 size;
 
-    fdt_open(&fdt, dtb);
+    if (pa == 0 || (pa & (FDT_ALIGN - 1)) != 0) {
+        panic("dtb: no 8-byte aligned device tree at %#lx", pa);
+    }
+
+    size = fdt_totalsize(mapro(pa, FDT_HEADER_SIZE));
+    if (size == 0 || size > DTB_SIZE_MAX) {
+        panic("dtb: no usable device tree at %#lx, size %u", pa, size);
+    }
+
+    fdt_open(&boot_fdt, mapro(pa, size));
+}
+
+/* Find the console first, so that every later error is seen. */
+void dtb_console(void)
+{
+    struct fdt_node clk, console;
+
+    if (!dtb_console_node(&boot_fdt, &console)) {
+        panic("dtb: no usable PL011 named by stdout-path or the serial0 alias");
+    }
+
+    dtb_parse_uart(&boot_fdt, &console);
+
+    if (platform.uart_base == 0 || platform.uart_size == 0) {
+        panic("dtb: console has no register range");
+    }
+
+    if (platform.uart_clk == 0
+        && uart_clk_phandle != 0
+        && fdt_node_by_phandle(&boot_fdt, uart_clk_phandle, &clk)) {
+        fdt_prop_u32(&boot_fdt, &clk, "clock-frequency", &platform.uart_clk);
+    }
+}
+
+void dtb_init(void)
+{
+    const struct fdt *fdt = &boot_fdt;
+    struct fdt_node node;
+    int ok;
 
     boot_mpidr = read_mpidr();
     cpu_mpidr[0] = boot_mpidr;
     ncpus = 1;
 
-    for (ok = fdt_first_node(&fdt, &node); ok;
-        ok = fdt_next_node(&fdt, &node)) {
-
+    for (ok = fdt_first_node(fdt, &node); ok != 0;
+        ok = fdt_next_node(fdt, &node)) {
         if (node.depth == 1 && fdt_node_is(&node, "cpus")) {
-            dtb_parse_cpus(&fdt, &node);
-        } else if (!fdt_node_is_available(&fdt, &node)) {
+            dtb_parse_cpus(fdt, &node);
+        } else if (!fdt_node_is_available(fdt, &node)) {
             continue;
-        } else if (node.depth == 1 && dtb_is_memory(&fdt, &node)) {
-            dtb_parse_memory(&fdt, &node);
-        } else if (dtb_is_psci(&fdt, &node)) {
-            dtb_parse_psci(&fdt, &node);
-        } else if (dtb_is_timer(&fdt, &node)) {
-            dtb_parse_timer(&fdt, &node);
-        } else if (dtb_is_gic(&fdt, &node)) {
-            dtb_parse_gic(&fdt, &node);
+        } else if (node.depth == 1 && dtb_is_memory(fdt, &node)) {
+            dtb_parse_memory(fdt, &node);
+        } else if (dtb_is_psci(fdt, &node)) {
+            dtb_parse_psci(fdt, &node);
+        } else if (dtb_is_timer(fdt, &node)) {
+            dtb_parse_timer(fdt, &node);
+        } else if (dtb_is_gic(fdt, &node)) {
+            dtb_parse_gic(fdt, &node);
         }
-    }
-
-    if (!dtb_console(&fdt, &console)) {
-        panic("dtb: no usable PL011 named by stdout-path or the serial0 alias");
-    }
-
-    dtb_parse_uart(&fdt, &console);
-
-    if (platform.uart_clk == 0
-        && uart_clk_phandle != 0
-        && fdt_node_by_phandle(&fdt, uart_clk_phandle, &clk)) {
-        fdt_prop_u32(&fdt, &clk, "clock-frequency", &platform.uart_clk);
     }
 
     if (!boot_found) {
@@ -390,10 +420,4 @@ void dtb_init(void *dtb)
     printk("platform: gicd=%p gicr=%p timer irq=%u\n",
         (void *)platform.gicd_base, (void *)platform.gicr_base,
         platform.timer_irq);
-
-    if (platform.uart_base != UART0_BASE_PA
-        || platform.gicd_base != GICD_BASE_PA
-        || platform.gicr_base != GICR_BASE_PA) {
-        printk("platform: WARNING parsed bases != QEMU virt constants\n");
-    }
 }

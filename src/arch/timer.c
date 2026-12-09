@@ -34,7 +34,6 @@ void timer_init(void)
 {
     uint64 freq;
 
-    /* Read the timer frequency, on QEMU virt which is typically 63.5 MHz */
     asm volatile("mrs %0, cntfrq_el0" : "=r"(freq));
 
     if (freq == 0) {

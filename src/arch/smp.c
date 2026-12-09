@@ -96,8 +96,7 @@ void smp_init(void)
          * We pass CPU ID as context so mpentry can set
          * tpidr_el1 without reading MPIDR.
          */
-        ret = psci_call(PSCI_CPU_ON, cpu_mpidr[i], KVA_TO_PA((uint64)mpentry),
-            i);
+        ret = psci_call(PSCI_CPU_ON, cpu_mpidr[i], IMAGE_TO_PA(mpentry), i);
         if (ret != 0) {
             pr_warn("smp: CPU %d PSCI CPU_ON failed (error %ld)\n", i, ret);
             continue;
@@ -129,15 +128,10 @@ void smp_init(void)
     printk("smp: %d of %d CPUs are online\n", online, ncpus);
 }
 
-void mpboot(void)
-{
-    dsb();
-    kvminithart();
-}
-
 void mpmain(void)
 {
     idmap_retire();
+    kvminithart();
     gic_inithart();
     timer_inithart();
 

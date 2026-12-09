@@ -18,7 +18,7 @@ struct spinlock {
     struct cpu *cpu; /* CPU that holds this lock, NULL if free */
 };
 
-/* For locks taken before the MMU is on: the name is a link-time address. */
+/* Sets the same fields as init_spinlock() */
 #define SPINLOCK_INIT(n) {.locked = 0, .name = (n), .cpu = NULL}
 
 void push_off_at(const char *file, int line);

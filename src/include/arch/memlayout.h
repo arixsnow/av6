@@ -20,62 +20,38 @@
  *      TTBR1 (kernel, shared)
  *      0xFFFF_0000_0000_0000 - 0xFFFF_FFFF_FFFF_FFFF
  *
- * The CPU selects TTBR0 or TTBR1 based on VA[63]:
- *      bit 63 = 0 -> TTBR0 (user)
- *      bit 63 = 1 -> TTBR1 (kernel)
+ * The CPU selects TTBR0 or TTBR1 by VA[55]:
+ *      bit 55 = 0 -> TTBR0 (user)
+ *      bit 55 = 1 -> TTBR1 (kernel)
  *
- * Kernel maps all physical memory at KERN_BASE + PA:
- *      PA 0x00000000 (devices) -> KVA 0xFFFF_0000_0000_0000
- *      PA 0x08000000 (GIC) -> KVA 0xFFFF_0000_0800_0000
- *      PA 0x09000000 (UART) -> KVA 0xFFFF_0000_0900_0000
- *      PA 0x40000000 (RAM) -> KVA 0xFFFF_0000_4000_0000
- *      PA 0x40080000 (kernel) -> KVA 0xFFFF_0000_4008_0000
+ * TTBR1:
+ *      L0[0]           KERN_BASE   direct map: all RAM at KERN_BASE + PA,
+ *                                  and the kernel stacks
+ *      L0[256] L1[0]   IMAGE_BASE  the kernel image, wherever it was loaded
+ *              L1[1]   KMAP_BASE   mapdev() and mapro(), up to KMAP_END
  */
 
-#define KERN_BASE 0xFFFF000000000000UL
+#define KERN_BASE  0xFFFF000000000000UL
+#define IMAGE_BASE 0xFFFF800000000000UL
+#define KMAP_BASE  (IMAGE_BASE + (1UL << 30))
+#define KMAP_END   (IMAGE_BASE + (512UL << 30))
 
-/*
- * QEMU virt machine physical memory map
- *
- *      0x00000000 - 0x08000000     Flash and other devices
- *      0x08000000 - 0x08010000     GIC distributor
- *      0x080A0000 - 0x09000000     GIC redistributors (0x20000 per CPU)
- *      0x09000000 - 0x09001000     PL011 UART
- *      0x40000000 -      ~         RAM
- */
+/* The window the boot tables map. Its last page is the boot slot */
+#define IMAGE_WINDOW_SIZE (8UL << 20)
 
-/* Device Physical addresses (for early boot, DTB) */
-#define GICD_BASE_PA  0x08000000UL /* Distributor: global, routes SPIs */
-#define GICR_BASE_PA  0x080A0000UL /* Redistributor: per-CPU, SGIs/PPIs */
-#define UART0_BASE_PA 0x09000000UL
-
-/*
- * Kernel Virtual Address <-> Physical Address
- *
- * The kernel identity-maps all physical memory at offset KERN_BASE
- * These macros convert between the two.
- */
+/* For the direct map only. Image addresses use IMAGE_TO_PA. */
 #define KVA_TO_PA(addr) ((uintptr)(addr) - KERN_BASE)
 #define PA_TO_KVA(addr) ((uintptr)(addr) + KERN_BASE)
 
-/* Legacy names used throughout the codebase */
-#define VTP(addr) KVA_TO_PA(addr)
-#define PTV(addr) ((char *)PA_TO_KVA(addr))
+/* Where the image was loaded. Set once, before C runs. */
+extern uintptr image_phys;
 
-/*
- * Device kernel virtual addresses (DMAP)
- *
- * After MMU is on, all device MMIO must go through TTBR1
- * so that TTBR0 can be per-process user page tables.
- */
-#define GICD_BASE  (KERN_BASE + GICD_BASE_PA)
-#define GICR_BASE  (KERN_BASE + GICR_BASE_PA)
-#define UART0_BASE (KERN_BASE + UART0_BASE_PA)
+#define IMAGE_TO_PA(addr) ((uintptr)(addr) - IMAGE_BASE + image_phys)
 
 /*
  * Kernel-stack window: a 4-KB granule region for per-proc kernel stacks at a
  * high, RAM-free L1 slot. Each kstack carries an unmapped guard the 2 MB-block
- * DMAP cannot host.
+ * direct map cannot host.
  *
  * The window spans one whole 1GB L1 slot. A single static L2 table covers it.
  * The L3 tables beneath are allocated on DEMAND as stacks are created (see

@@ -33,7 +33,9 @@ extern struct cpumask psci_cpus;
 
 extern uint64 timer_freq_dtb;
 
-void dtb_init(void *dtb);
+void dtb_open(uintptr pa);
+void dtb_console(void);
+void dtb_init(void);
 
 int dtb_is_memory(const struct fdt *fdt, const struct fdt_node *node);
 int dtb_is_psci(const struct fdt *fdt, const struct fdt_node *node);

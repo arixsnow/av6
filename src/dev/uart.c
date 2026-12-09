@@ -10,18 +10,12 @@
  *
  * Raw register access only. No buffering, no line editing.
  *
- * Two phases:
- *      boot_init (MMU off): uart_base = PA, accesses go through flat memory
- *      main (MMU on): uart_remap() switches to KVA via TTBR1 DMAP
- *      main (tree parsed): uart_config() programs the line
- *
- * After uart_remap(), TTBR0 can safely become user page tables!
+ * uart_init() attaches the registers mapped by mapdev(); output before that is
+ * dropped. uart_config() programs the line once the clock is known.
  */
 
 #include <dev/uart.h>
-#include <arch/memlayout.h>
 #include <arch/mmio.h>
-#include <arch/platform.h>
 #include <sys/kio.h>
 #include <sys/types.h>
 
@@ -31,34 +25,20 @@
 #define UART_FIFO_REV2 16
 #define UART_FIFO_REV3 32
 
-/*
- * Runtime UART base address.
- *
- * Starts at PA for early boot (MMU off).
- * uart_remap() switches to KVA after MMU is enabled.
- */
-static volatile uintptr uart_base = UART0_BASE_PA;
+/* 0 until uart_init() */
+static volatile uintptr uart_base;
 
 static uint32 uart_fifo_depth = UART_FIFO_REV2;
 
 #define UART_REG(off) (uart_base + (off))
 
-void uart_init(void)
+void uart_init(uintptr base)
 {
+    uart_base = base;
+
     mmio_write32(UART_REG(UART_IMSC), 0);
     mmio_write32(UART_REG(UART_ICR), UART_INTR_ALL);
     mmio_write32(UART_REG(UART_CR), UART_CR_UARTEN | UART_CR_TXE | UART_CR_RXE);
-}
-
-/*
- * Switch UART access from PA to KVA (DMAP).
- *
- * Must be called from main() after MMU is on, before
- * TTBR0 is replaced with user page tables.
- */
-void uart_remap(void)
-{
-    uart_base = PA_TO_KVA(platform.uart_base);
 }
 
 /*
@@ -131,6 +111,10 @@ void uart_config(uint32 uartclk)
 
 void uart_putc(char c)
 {
+    if (uart_base == 0) {
+        return;
+    }
+
     while (mmio_read32(UART_REG(UART_FR)) & UART_FR_TXFF) {
         continue;
     }

@@ -87,8 +87,9 @@
 #define PTE_NG          (1UL << 11) /* Not Global */
 
 /* Upper attributes */
-#define PTE_PXN (1UL << 53) /* Privileged eXecute Never */
-#define PTE_UXN (1UL << 54) /* Unprivileged eXecute Never */
+#define PTE_CONT (1UL << 52) /* Contiguous: one of a 16-entry aligned run */
+#define PTE_PXN  (1UL << 53) /* Privileged eXecute Never */
+#define PTE_UXN  (1UL << 54) /* Unprivileged eXecute Never */
 
 /*
  * MAIR_EL1 - Memory Attribute Indirection Register
@@ -100,7 +101,7 @@
  *      - No Gathering: each MMIO access hits the device separately
  *      - No Reordering: accesses arrive in program order
  *      - No Early write ack: write isn't "done" until the device says so
- *      : Perfect for(?) UART, GIC, and other device registers
+ *      : for UART, GIC, and all other device registers
  *
  * Slot 1 (0xff): Normal, Write-Back, Read-Allocate, Write-Allocate
  *      - Outer[7:4] = 0xf: WB cacheable, read/write allocate
@@ -200,7 +201,7 @@
  *      - Normal cacheable memory (MT_NORMAL)
  *      - Kernel RW, no user access
  *      - Inner shareable (cache coherent access cores)
- *      - UXN set (user can not execute, kernel can execute)
+ *      - Never executable (PXN + UXN): kernel code runs from the image window
  */
 #define BLOCK_DEVICE                                                        \
     (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_DEVICE_nGnRnE) | PTE_AP_RW_EL1 \
@@ -208,6 +209,14 @@
 
 #define BLOCK_NORMAL                                                 \
     (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RW_EL1 \
+        | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN)
+
+#define BLOCK_NORMAL_RO                                              \
+    (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
+        | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN)
+
+#define BLOCK_KERNEL_TEXT                                            \
+    (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
         | PTE_SH_INNER | PTE_AF | PTE_UXN)
 
 /*
@@ -237,5 +246,17 @@
 #define PAGE_KERNEL                                                  \
     (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RW_EL1 \
         | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN)
+
+#define PAGE_KERNEL_RO                                               \
+    (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
+        | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN)
+
+#define PAGE_KERNEL_TEXT                                             \
+    (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
+        | PTE_SH_INNER | PTE_AF | PTE_UXN)
+
+#define PAGE_DEVICE                                                         \
+    (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_DEVICE_nGnRnE) | PTE_AP_RW_EL1 \
+        | PTE_SH_NONE | PTE_AF | PTE_PXN | PTE_UXN)
 
 #endif /* _AV6_MMU_H_ */

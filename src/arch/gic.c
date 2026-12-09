@@ -6,7 +6,7 @@
  */
 
 /*
- * gic.c - GICv3 driver for QEMU virt
+ * gic.c - GICv3 driver
  *
  * Three components to initialize:
  *      1. ICC (CPU interface) - system registers, fastest path
