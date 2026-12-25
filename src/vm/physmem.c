@@ -8,11 +8,11 @@
 /*
  * physmem.c - physical memory map
  *
- * Hardware regions come from the device tree. Exclusions are the ranges the
- * kernel has already spent: its image, the boot page tables, the page
- * descriptor array. physmem_avail() subtracts the second list from the first
- * and publishes what survives as vm_phys_segs[], the only memory kalloc may
- * ever put on its free list.
+ * Hardware regions come from the device tree. Exclusions are the ranges already
+ * in use: the image, the device tree, and what physmem_alloc() handed out.
+ * physmem_avail() subtracts the second list from the first and publishes what
+ * survives as vm_phys_segs[], the only memory kalloc may ever put on its free
+ * list.
  *
  * Both lists are kept sorted and coalesced, so the subtract is one ordered
  * walk. All of this runs before an allocator exists, so the arrays are static
@@ -23,7 +23,9 @@
  */
 
 #include <vm/physmem.h>
+#include <arch/memlayout.h>
 #include <arch/mmu.h>
+#include <sys/kassert.h>
 #include <sys/kio.h>
 #include <sys/param.h>
 #include <sys/types.h>
@@ -120,8 +122,16 @@ static int insert_region(struct region *regions, int cnt, int max, uint64 addr,
 /* Record a bank of RAM. Shrinks to whole pages. */
 void physmem_hardware_region(uint64 pa, uint64 size)
 {
-    uint64 start, end;
+    uint64 start, end, limit;
     int n;
+
+    /* The direct map cannot reach further. */
+    limit = (pa < DMAP_SIZE) ? DMAP_SIZE - pa : 0;
+    if (size > limit) {
+        pr_warn("physmem: %lu MB of RAM above %#lx left unused\n",
+            (size - limit) >> MB_SHIFT, DMAP_SIZE);
+        size = limit;
+    }
 
     start = PGROUNDUP(pa);
     end = PGROUNDDW(pa + size);
@@ -136,6 +146,21 @@ void physmem_hardware_region(uint64 pa, uint64 size)
     }
 
     hwcnt = n;
+
+    /* A PA of 0 means "no page" to the page table code. */
+    if (start == 0) {
+        physmem_exclude_region(0, PGSIZE);
+    }
+}
+
+bool physmem_bank(int i, struct region *bank)
+{
+    if (i >= hwcnt) {
+        return false;
+    }
+
+    *bank = hwregions[i];
+    return true;
 }
 
 /* Withhold a range from kalloc. Grows to whole pages. */
@@ -206,6 +231,9 @@ void physmem_avail(void)
     uint64 start, end, xstart, xend;
     int hwi, exi;
 
+    KASSERT(vm_phys_nsegs == 0 || vm_phys_segs[0].first_page == NULL,
+        "physmem: the segments already belong to kalloc");
+
     vm_phys_nsegs = 0;
 
     for (hwi = 0; hwi < hwcnt; hwi++) {
@@ -244,6 +272,27 @@ void physmem_avail(void)
 
         add_seg(start, end);
     }
+}
+
+uint64 physmem_alloc(uint64 size)
+{
+    struct vm_phys_seg *seg;
+    uint64 pa;
+    int i;
+
+    size = PGROUNDUP(size);
+    physmem_avail();
+
+    for (i = vm_phys_nsegs - 1; i >= 0; i--) {
+        seg = &vm_phys_segs[i];
+        if (seg->end - seg->start >= size) {
+            pa = seg->end - size;
+            physmem_exclude_region(pa, size);
+            return pa;
+        }
+    }
+
+    return 0;
 }
 
 struct vm_phys_seg *physmem_seg(uint64 pa)

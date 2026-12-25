@@ -95,13 +95,13 @@
  * MAIR_EL1 - Memory Attribute Indirection Register
  *
  * 8 slots x 8 bits = 64-bit register. Block/page descriptors reference
- * a slot via AttrIndx. Two definitions:
+ * a slot via AttrIndx.
  *
  * Slot 0 (0x00): Device-nGnRnE
  *      - No Gathering: each MMIO access hits the device separately
  *      - No Reordering: accesses arrive in program order
  *      - No Early write ack: write isn't "done" until the device says so
- *      : for UART, GIC, and all other device registers
+ *      : for devices the tree marks nonposted-mmio
  *
  * Slot 1 (0xff): Normal, Write-Back, Read-Allocate, Write-Allocate
  *      - Outer[7:4] = 0xf: WB cacheable, read/write allocate
@@ -112,18 +112,26 @@
  *      - Outer[7:4] = 0xf: WB cacheable, read/write allocate
  *      - Inner[3:0] = 0x0: Tagged Normal encoding (FEAT_MTE2)
  *      : RAM with MTE allocation tag support
+ *
+ * Slot 3 (0x04): Device-nGnRE
+ *      - As slot 0, but a bridge may ack a write before the device has it.
+ *        Read the device back where that matters.
+ *      : for UART, GIC, and all other device registers
  */
 #define MT_DEVICE_nGnRnE   0
 #define MT_NORMAL          1
 #define MT_NORMAL_TAGGED   2
+#define MT_DEVICE_nGnRE    3
 
 #define MAIR_DEVICE_nGnRnE 0x00UL
 #define MAIR_NORMAL_WB     0xffUL
 #define MAIR_NORMAL_TAGGED 0xf0UL
-#define MAIR_VALUE                                   \
-    ((MAIR_DEVICE_nGnRnE << (MT_DEVICE_nGnRnE << 3)) \
-        | (MAIR_NORMAL_WB << (MT_NORMAL << 3))       \
-        | (MAIR_NORMAL_TAGGED << (MT_NORMAL_TAGGED << 3)))
+#define MAIR_DEVICE_nGnRE  0x04UL
+#define MAIR_VALUE                                        \
+    ((MAIR_DEVICE_nGnRnE << (MT_DEVICE_nGnRnE << 3))      \
+        | (MAIR_NORMAL_WB << (MT_NORMAL << 3))            \
+        | (MAIR_NORMAL_TAGGED << (MT_NORMAL_TAGGED << 3)) \
+        | (MAIR_DEVICE_nGnRE << (MT_DEVICE_nGnRE << 3)))
 
 /*
  * TCR_EL1 - Translation Control Register
@@ -194,6 +202,7 @@
  *
  * BLOCK_DEVICE: for MMIO regions (UART, GIC)
  *      - Device memory (uncacheable, strictly ordered)
+ *      - BLOCK_DEVICE_NP is the same without the early write ack
  *      - Kernel RW, no user access
  *      - No execute (PXN + UXN) > never run code from device memory
  *
@@ -203,7 +212,11 @@
  *      - Inner shareable (cache coherent access cores)
  *      - Never executable (PXN + UXN): kernel code runs from the image window
  */
-#define BLOCK_DEVICE                                                        \
+#define BLOCK_DEVICE                                                       \
+    (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_DEVICE_nGnRE) | PTE_AP_RW_EL1 \
+        | PTE_SH_NONE | PTE_AF | PTE_PXN | PTE_UXN)
+
+#define BLOCK_DEVICE_NP                                                     \
     (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_DEVICE_nGnRnE) | PTE_AP_RW_EL1 \
         | PTE_SH_NONE | PTE_AF | PTE_PXN | PTE_UXN)
 
@@ -255,7 +268,11 @@
     (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
         | PTE_SH_INNER | PTE_AF | PTE_UXN)
 
-#define PAGE_DEVICE                                                         \
+#define PAGE_DEVICE                                                        \
+    (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_DEVICE_nGnRE) | PTE_AP_RW_EL1 \
+        | PTE_SH_NONE | PTE_AF | PTE_PXN | PTE_UXN)
+
+#define PAGE_DEVICE_NP                                                      \
     (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_DEVICE_nGnRnE) | PTE_AP_RW_EL1 \
         | PTE_SH_NONE | PTE_AF | PTE_PXN | PTE_UXN)
 

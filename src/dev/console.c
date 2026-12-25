@@ -50,6 +50,7 @@ static struct spinlock cons_lock = SPINLOCK_INIT("cons"); /* input ring */
 /* the port, and cons_seq */
 static struct spinlock cons_out_lock = SPINLOCK_INIT("cons_out");
 static uint64 cons_seq;    /* next record to render: cons_out_lock */
+static uint64 cons_lost;   /* overwritten, not reported yet: cons_out_lock */
 static bool cons_attached; /* cons_out_lock */
 
 static struct {
@@ -141,11 +142,17 @@ static void console_drain(uint64 end)
         if (kmsg_read(cons_seq, &d, buf) < 0) {
             first = kmsg_first_seq();
             if (cons_seq < first) {
-                console_dropped(first - cons_seq);
+                cons_lost += first - cons_seq;
                 cons_seq = first;
                 continue;
             }
             break;
+        }
+
+        /* Not before the read: while this prints, more is overwritten. */
+        if (cons_lost != 0) {
+            console_dropped(cons_lost);
+            cons_lost = 0;
         }
 
         console_render(&d, buf);

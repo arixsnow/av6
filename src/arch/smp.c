@@ -62,16 +62,46 @@ static int64 psci_call(uint64 fn, uint64 arg0, uint64 arg1, uint64 arg2)
     return (int64)x0;
 }
 
+static bool smp_wait_online(int i)
+{
+    uint64 deadline, freq, spins;
+
+    freq = read_cntfrq();
+    spins = SMP_ONLINE_SPINS;
+    deadline = (freq != 0) ? read_cntpct() + freq * SMP_ONLINE_SECS : 0;
+
+    while (cpus[i].online == 0) {
+        if (panic_in_progress()) {
+            panic_stop_self();
+        }
+
+        if (freq != 0) {
+            if (read_cntpct() >= deadline) {
+                break;
+            }
+        } else if (--spins == 0) {
+            break;
+        }
+    }
+
+    if (cpus[i].online == 0) {
+        return false;
+    }
+
+    dmb(); /* pairs with the dsb_ishst() in mpmain() */
+    return true;
+}
+
 /*
  * Wake all secondary CPUs.
  * Called by BSP (CPU 0) after its own init is complete
  */
 void smp_init(void)
 {
-    uint64 deadline, freq, spins;
     int i, online;
     int64 ret;
 
+    cpus[cpuid()].online = 1;
     online = 1;
 
     if (ncpus > 1 && psci_conduit == PSCI_CONDUIT_NONE) {
@@ -86,6 +116,9 @@ void smp_init(void)
             pr_warn("smp: CPU %d enable-method is not psci, not started\n", i);
             continue;
         }
+
+        /* The new CPU reads what was written so far. */
+        dsb_ishst();
 
         /*
          * PSCI CPU_ON:
@@ -103,26 +136,11 @@ void smp_init(void)
         }
 
         /* wait for CPU i to come online before waking up the next */
-        freq = read_cntfrq();
-        spins = SMP_ONLINE_SPINS;
-        deadline = (freq != 0) ? read_cntpct() + freq * SMP_ONLINE_SECS : 0;
-
-        while (cpus[i].online == 0) {
-            if (freq != 0) {
-                if (read_cntpct() >= deadline) {
-                    break;
-                }
-            } else if (--spins == 0) {
-                break;
-            }
-        }
-
-        if (cpus[i].online == 0) {
+        if (!smp_wait_online(i)) {
             pr_warn("smp: CPU %d did not come online\n", i);
             continue;
         }
 
-        dmb(); /* pairs with the dsb_ishst() in mpmain() */
         online++;
     }
     printk("smp: %d of %d CPUs are online\n", online, ncpus);

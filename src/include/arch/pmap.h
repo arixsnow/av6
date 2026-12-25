@@ -11,12 +11,12 @@
 #include <sys/types.h>
 
 struct kpage_list;
+struct mmio_region;
 
 /* Kernel page tables */
-uintptr boot_alloc(uint64 npages);
 void kvminit(void);
 void kvminithart(void);
-void *mapdev(uintptr pa, uint64 size);
+void *mapdev(const struct mmio_region *r);
 void *mapro(uintptr pa, uint64 size);
 
 /* Per-process kernel stacks (kstack window, with a guard page) */

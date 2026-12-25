@@ -30,11 +30,13 @@ void main(uintptr dtb_pa)
 {
     idmap_retire();
     printk("AV6 [AArch64] booting...\n");
-    kvminithart();
 
     dtb_open(dtb_pa);
     dtb_console();
-    console_init((uintptr)mapdev(platform.uart_base, platform.uart_size));
+    console_init((uintptr)mapdev(&platform.uart));
+
+    /* Can panic, so it needs the console. */
+    kvminithart();
     dtb_init();
 
     kvminit();

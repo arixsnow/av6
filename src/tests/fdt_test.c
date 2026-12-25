@@ -6,6 +6,7 @@
  */
 
 #include <arch/dtb.h>
+#include <arch/platform.h>
 #include <sys/fdt.h>
 #include <sys/string.h>
 #include <sys/types.h>
@@ -19,8 +20,8 @@
 #define FDT_END        9
 
 #define SW_HDR_WORDS   14
-#define SW_WORDS       1024
-#define SW_STRINGS     256
+#define SW_WORDS       2048
+#define SW_STRINGS     512
 
 static uint32 sw_buf[SW_WORDS];
 static char sw_str[SW_STRINGS];
@@ -190,6 +191,18 @@ static const void *fdt_fixture(void)
                 SW_STR("device_type", "cpu");
                 SW_CELLS("reg", 0, 3);
             sw_end();
+            sw_begin("cpu@4");
+                SW_CELLS("reg", 4);
+                SW_STR("status", "fail");
+            sw_end();
+            sw_begin("cpu@5");
+                SW_CELLS("reg", 5);
+                SW_STR("status", "fail-fused");
+            sw_end();
+            sw_begin("cpu@6");
+                SW_CELLS("reg", 6);
+                SW_STR("status", "disabled");
+            sw_end();
             sw_begin("cpu@1000000");
                 SW_STR("device_type", "cpu");
                 SW_CELLS("reg", 0x1000000);
@@ -211,6 +224,16 @@ static const void *fdt_fixture(void)
             SW_STR("compatible", "arm,armv8-timer");
             SW_CELLS("interrupts", 1, 13, 8, 1, 14, 8, 1, 11, 8, 1, 10, 8);
         sw_end();
+        sw_begin("timer-named");
+            SW_STR("compatible", "arm,armv8-timer");
+            SW_STR("interrupt-names", "phys\0virt");
+            SW_CELLS("interrupts", 1, 14, 8, 1, 11, 8);
+        sw_end();
+        sw_begin("timer-virt");
+            SW_STR("compatible", "arm,armv8-timer");
+            SW_STR("interrupt-names", "virt");
+            SW_CELLS("interrupts", 1, 11, 8, 1, 14, 8);
+        sw_end();
         sw_begin("timer-v7");
             SW_STR("compatible", "arm,armv7-timer");
         sw_end();
@@ -223,6 +246,15 @@ static const void *fdt_fixture(void)
             SW_CELLS("reg", 0, 0x2f000000, 0, 0x10000,
                 0, 0x2f100000, 0, 0x200000);
             SW_CELLS("phandle", 1);
+        sw_end();
+        sw_begin("intc-split@30000000");
+            SW_STR("compatible", "arm,gic-v3");
+            SW_CELLS("#redistributor-regions", 2);
+            SW_CELLS("redistributor-stride", 0, 0x40000);
+            SW_CELLS("reg", 0, 0x30000000, 0, 0x10000,
+                0, 0x30100000, 0, 0x100000,
+                8, 0x30200000, 0, 0x80000,
+                0, 0x30300000, 0, 0x2000);
         sw_end();
         sw_begin("intc-off");
             SW_CELLS("#interrupt-cells", 3);
@@ -292,6 +324,25 @@ static const void *fdt_fixture(void)
                     SW_CELLS("reg", 7, 0, 0x1000);
                 sw_end();
             sw_end();
+        sw_end();
+        sw_begin("plain-bus");
+            SW_EMPTY("ranges");
+            sw_begin("dev@52000000");
+                SW_CELLS("reg", 0, 0x52000000, 0x3000);
+            sw_end();
+        sw_end();
+        sw_begin("strict-bus");
+            SW_CELLS("#address-cells", 2);
+            SW_CELLS("#size-cells", 2);
+            SW_EMPTY("ranges");
+            SW_EMPTY("nonposted-mmio");
+            sw_begin("dev@50000000");
+                SW_CELLS("reg", 0, 0x50000000, 0, 0x1000, 0, 0x50001000, 0, 0);
+            sw_end();
+        sw_end();
+        sw_begin("strict-dev@51000000");
+            SW_CELLS("reg", 0, 0x51000000, 0, 0x1000);
+            SW_EMPTY("nonposted-mmio");
         sw_end();
         sw_begin("noranges");
             SW_CELLS("#address-cells", 1);
@@ -369,7 +420,7 @@ static int fdt_fixture_reg(const char *path, uint32 index, uint64 *addr,
         && fdt_translate_reg(&fdt, &node, index, addr, size));
 }
 
-static void fdt_cells_refuses_to_truncate(struct ktest *t)
+static void fdt_cells_overflow(struct ktest *t)
 {
     uint32 c[4];
     uint64 v;
@@ -385,9 +436,33 @@ static void fdt_cells_refuses_to_truncate(struct ktest *t)
     KTEST_EXPECT(t, !fdt_cells(c, 0, &v));
     KTEST_EXPECT(t, !fdt_cells(c, FDT_MAX_CELLS + 1, &v));
 }
-KTEST_CASE(fdt_cells_refuses_to_truncate);
+KTEST_CASE(fdt_cells_overflow);
 
-static void fdt_compatible_searches_the_whole_list(struct ktest *t)
+/* Every test below needs the tree. SW_WORDS and SW_STRINGS are its size. */
+static void fdt_test_tree_size(struct ktest *t)
+{
+    KTEST_EXPECT(t, fdt_fixture() != NULL);
+    ktest_note(t, "%u of %u words, %u of %u string bytes", sw_n, SW_WORDS,
+        sw_slen, SW_STRINGS);
+}
+KTEST_CASE(fdt_test_tree_size);
+
+static void fdt_totalsize_short(struct ktest *t)
+{
+    uint32 header[FDT_HEADER_SIZE / 4] = {fdt32(FDT_MAGIC)};
+
+    header[1] = fdt32(FDT_HEADER_SIZE);
+    KTEST_EXPECT_EQ(t, fdt_totalsize(header), (uint32)FDT_HEADER_SIZE);
+    header[1] = fdt32(FDT_HEADER_SIZE - 1);
+    KTEST_EXPECT_EQ(t, fdt_totalsize(header), 0U);
+
+    header[0] = 0;
+    header[1] = fdt32(FDT_HEADER_SIZE);
+    KTEST_EXPECT_EQ(t, fdt_totalsize(header), 0U);
+}
+KTEST_CASE(fdt_totalsize_short);
+
+static void fdt_compatible_list(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node node;
@@ -399,9 +474,9 @@ static void fdt_compatible_searches_the_whole_list(struct ktest *t)
     KTEST_EXPECT(t, !fdt_node_is_compatible(&fdt, &node, "arm,pl0"));
     KTEST_EXPECT(t, !fdt_node_is_compatible(&fdt, &node, "arm,pl011x"));
 }
-KTEST_CASE(fdt_compatible_searches_the_whole_list);
+KTEST_CASE(fdt_compatible_list);
 
-static void fdt_translates_through_nested_buses(struct ktest *t)
+static void fdt_translate_nested(struct ktest *t)
 {
     uint64 addr, size;
 
@@ -411,9 +486,19 @@ static void fdt_translates_through_nested_buses(struct ktest *t)
 
     KTEST_EXPECT(t, !fdt_fixture_reg(fdt_console, 1, &addr, &size));
 }
-KTEST_CASE(fdt_translates_through_nested_buses);
+KTEST_CASE(fdt_translate_nested);
 
-static void fdt_translate_picks_the_window(struct ktest *t)
+static void fdt_translate_defaults(struct ktest *t)
+{
+    uint64 addr = 0, size = 0;
+
+    KTEST_EXPECT(t, fdt_fixture_reg("/plain-bus/dev", 0, &addr, &size));
+    KTEST_EXPECT_EQ(t, addr, 0x52000000UL);
+    KTEST_EXPECT_EQ(t, size, 0x3000UL);
+}
+KTEST_CASE(fdt_translate_defaults);
+
+static void fdt_translate_window(struct ktest *t)
 {
     static const char flash[] = "/bus@8000000/motherboard-bus@8000000/flash@0";
     static const char gic[] = "/interrupt-controller@2f000000";
@@ -443,9 +528,9 @@ static void fdt_translate_picks_the_window(struct ktest *t)
             && addr == 0x880000000UL
             && size == 0x80000000UL);
 }
-KTEST_CASE(fdt_translate_picks_the_window);
+KTEST_CASE(fdt_translate_window);
 
-static void fdt_translate_fails_without_a_window(struct ktest *t)
+static void fdt_translate_no_window(struct ktest *t)
 {
     uint64 addr, size;
 
@@ -455,7 +540,7 @@ static void fdt_translate_fails_without_a_window(struct ktest *t)
     KTEST_EXPECT(t, !fdt_fixture_reg("/noranges/dev@0", 0, &addr, &size));
     KTEST_EXPECT(t, !fdt_fixture_reg("/oversize/dev@0", 0, &addr, &size));
 }
-KTEST_CASE(fdt_translate_fails_without_a_window);
+KTEST_CASE(fdt_translate_no_window);
 
 static void fdt_parent_walks_up(struct ktest *t)
 {
@@ -479,7 +564,7 @@ static void fdt_parent_walks_up(struct ktest *t)
 }
 KTEST_CASE(fdt_parent_walks_up);
 
-static void fdt_status_separates_described_from_usable(struct ktest *t)
+static void fdt_node_disabled(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node node;
@@ -493,9 +578,9 @@ static void fdt_status_separates_described_from_usable(struct ktest *t)
     KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, fdt_console));
     KTEST_EXPECT(t, fdt_node_is_available(&fdt, &node));
 }
-KTEST_CASE(fdt_status_separates_described_from_usable);
+KTEST_CASE(fdt_node_disabled);
 
-static void fdt_find_path_resolves_aliases(struct ktest *t)
+static void fdt_find_path_alias(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node want, node;
@@ -518,9 +603,9 @@ static void fdt_find_path_resolves_aliases(struct ktest *t)
     KTEST_EXPECT(t, !fdt_fixture_path(&fdt, &node, "serial9"));
     KTEST_EXPECT(t, !fdt_fixture_path(&fdt, &node, "/bus@8000000/nosuch"));
 }
-KTEST_CASE(fdt_find_path_resolves_aliases);
+KTEST_CASE(fdt_find_path_alias);
 
-static void dtb_matches_on_compatible(struct ktest *t)
+static void dtb_compatible(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node node;
@@ -549,7 +634,50 @@ static void dtb_matches_on_compatible(struct ktest *t)
     KTEST_EXPECT(t, dtb_is_console(&fdt, &node));
     KTEST_EXPECT(t, !dtb_is_memory(&fdt, &node));
 }
-KTEST_CASE(dtb_matches_on_compatible);
+KTEST_CASE(dtb_compatible);
+
+static void dtb_gicr_regions(struct ktest *t)
+{
+    struct mmio_region r;
+    struct fdt fdt;
+    struct fdt_node gic;
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &gic, "/intc-split"));
+    KTEST_EXPECT(t,
+        dtb_gicr_region(&fdt, &gic, 0, &r)
+            && r.pa == 0x30100000UL
+            && r.size == 0x100000UL);
+    KTEST_EXPECT(t,
+        dtb_gicr_region(&fdt, &gic, 1, &r)
+            && r.pa == 0x830200000UL
+            && r.size == 0x80000UL);
+    KTEST_EXPECT(t, !dtb_gicr_region(&fdt, &gic, 2, &r));
+    KTEST_EXPECT_EQ(t, dtb_gicr_stride(&fdt, &gic), 0x40000UL);
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &gic, "/interrupt-controller"));
+    KTEST_EXPECT(t, dtb_gicr_region(&fdt, &gic, 0, &r) && r.pa == 0x2f100000UL);
+    KTEST_EXPECT(t, !dtb_gicr_region(&fdt, &gic, 1, &r));
+    KTEST_EXPECT_EQ(t, dtb_gicr_stride(&fdt, &gic), 0UL);
+}
+KTEST_CASE(dtb_gicr_regions);
+
+static void dtb_mmio_nonposted(struct ktest *t)
+{
+    struct mmio_region r;
+    struct fdt fdt;
+    struct fdt_node node;
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/strict-bus/dev"));
+    KTEST_EXPECT(t, dtb_mmio_region(&fdt, &node, 0, &r) && r.nonposted);
+    KTEST_EXPECT(t, !dtb_mmio_region(&fdt, &node, 1, &r));
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/strict-dev"));
+    KTEST_EXPECT(t, dtb_mmio_region(&fdt, &node, 0, &r) && r.nonposted);
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, fdt_console));
+    KTEST_EXPECT(t, dtb_mmio_region(&fdt, &node, 0, &r) && !r.nonposted);
+}
+KTEST_CASE(dtb_mmio_nonposted);
 
 static int fdt_fixture_irq(struct fdt *fdt, const char *path, uint32 index,
     struct fdt_irq *irq)
@@ -560,7 +688,7 @@ static int fdt_fixture_irq(struct fdt *fdt, const char *path, uint32 index,
         && fdt_irq(fdt, &node, index, irq));
 }
 
-static void fdt_irq_walks_the_interrupt_tree(struct ktest *t)
+static void fdt_irq_tree(struct ktest *t)
 {
     static const char ext[] = "/bus/motherboard-bus/iofpga-bus/ext";
     struct fdt fdt;
@@ -587,9 +715,9 @@ static void fdt_irq_walks_the_interrupt_tree(struct ktest *t)
     KTEST_EXPECT(t,
         fdt_fixture_irq(&fdt, ext, 0, &irq) && dtb_intid(&fdt, &irq) == 39U);
 }
-KTEST_CASE(fdt_irq_walks_the_interrupt_tree);
+KTEST_CASE(fdt_irq_tree);
 
-static void fdt_irq_fails_without_a_usable_route(struct ktest *t)
+static void fdt_irq_no_route(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_irq irq;
@@ -603,9 +731,9 @@ static void fdt_irq_fails_without_a_usable_route(struct ktest *t)
     KTEST_EXPECT(t, !fdt_fixture_irq(&fdt, "/looped", 0, &irq));
     KTEST_EXPECT(t, !fdt_fixture_irq(&fdt, "/masked", 0, &irq));
 }
-KTEST_CASE(fdt_irq_fails_without_a_usable_route);
+KTEST_CASE(fdt_irq_no_route);
 
-static void dtb_intid_accepts_only_gic_spi_and_ppi(struct ktest *t)
+static void dtb_intid_spi_ppi(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_irq irq;
@@ -646,9 +774,9 @@ static void dtb_intid_accepts_only_gic_spi_and_ppi(struct ktest *t)
     KTEST_ASSERT(t, fdt_fixture_path(&fdt, &irq.ctrl, "/intc-off"));
     KTEST_EXPECT_EQ(t, dtb_intid(&fdt, &irq), 0U);
 }
-KTEST_CASE(dtb_intid_accepts_only_gic_spi_and_ppi);
+KTEST_CASE(dtb_intid_spi_ppi);
 
-static void dtb_psci_is_described_or_absent(struct ktest *t)
+static void dtb_psci_methods(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node node;
@@ -669,9 +797,9 @@ static void dtb_psci_is_described_or_absent(struct ktest *t)
     KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/cpus/cpu@2"));
     KTEST_EXPECT(t, !dtb_cpu_uses_psci(&fdt, &node));
 }
-KTEST_CASE(dtb_psci_is_described_or_absent);
+KTEST_CASE(dtb_psci_methods);
 
-static void dtb_cpu_mpidr_takes_only_affinity(struct ktest *t)
+static void dtb_cpu_mpidr_affinity(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node node;
@@ -692,9 +820,39 @@ static void dtb_cpu_mpidr_takes_only_affinity(struct ktest *t)
     KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/cpus2/cpu@10000000000"));
     KTEST_EXPECT(t, !dtb_cpu_mpidr(&fdt, &node, 2, &mpidr));
 }
-KTEST_CASE(dtb_cpu_mpidr_takes_only_affinity);
+KTEST_CASE(dtb_cpu_mpidr_affinity);
 
-static void fdt_hasprop_sees_empty_properties(struct ktest *t)
+static void dtb_cpu_failed_status(struct ktest *t)
+{
+    struct fdt fdt;
+    struct fdt_node cpu;
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &cpu, "/cpus/cpu@0"));
+    KTEST_EXPECT(t, !dtb_cpu_failed(&fdt, &cpu));
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &cpu, "/cpus/cpu@4"));
+    KTEST_EXPECT(t, dtb_cpu_failed(&fdt, &cpu));
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &cpu, "/cpus/cpu@5"));
+    KTEST_EXPECT(t, dtb_cpu_failed(&fdt, &cpu));
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &cpu, "/cpus/cpu@6"));
+    KTEST_EXPECT(t, !dtb_cpu_failed(&fdt, &cpu));
+}
+KTEST_CASE(dtb_cpu_failed_status);
+
+static void dtb_timer_intid_names(struct ktest *t)
+{
+    struct fdt fdt;
+    struct fdt_node timer;
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &timer, "/timer"));
+    KTEST_EXPECT_EQ(t, dtb_timer_intid(&fdt, &timer), 30U);
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &timer, "/timer-named"));
+    KTEST_EXPECT_EQ(t, dtb_timer_intid(&fdt, &timer), 30U);
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &timer, "/timer-virt"));
+    KTEST_EXPECT_EQ(t, dtb_timer_intid(&fdt, &timer), 0U);
+}
+KTEST_CASE(dtb_timer_intid_names);
+
+static void fdt_hasprop_empty(struct ktest *t)
 {
     struct fdt fdt;
     struct fdt_node node;
@@ -703,4 +861,22 @@ static void fdt_hasprop_sees_empty_properties(struct ktest *t)
     KTEST_EXPECT(t, fdt_hasprop(&fdt, &node, "interrupt-controller"));
     KTEST_EXPECT(t, !fdt_hasprop(&fdt, &node, "interrupt-map"));
 }
-KTEST_CASE(fdt_hasprop_sees_empty_properties);
+KTEST_CASE(fdt_hasprop_empty);
+
+/* A length that becomes 0 when it is rounded up to whole words */
+static void panic_damaged_tree(struct ktest *t)
+{
+    struct fdt fdt;
+    struct fdt_node root;
+
+    ktest_expect_output(t, "fdt: property value outside the structure block");
+
+    KTEST_ASSERT(t, fdt_fixture() != NULL);
+    /* BEGIN_NODE, the root's empty name, PROP, then the length */
+    sw_buf[SW_HDR_WORDS + 3] = fdt32(~0U);
+
+    fdt_open(&fdt, sw_buf);
+    fdt_first_node(&fdt, &root);
+    fdt_hasprop(&fdt, &root, "compatible");
+}
+KTEST_SCENARIO(panic_damaged_tree);

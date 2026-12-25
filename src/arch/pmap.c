@@ -22,6 +22,7 @@
 #include <arch/mmu.h>
 #include <arch/mte.h>
 #include <arch/pan.h>
+#include <arch/platform.h>
 #include <sys/bitstring.h>
 #include <sys/kassert.h>
 #include <sys/kio.h>
@@ -40,22 +41,17 @@ extern pte_t l3_image[];
 /* kernel.ld: the last page of the image window. Only kvminit() uses it. */
 extern pte_t boot_slot_page[TABLE_ENTRIES];
 
-extern char end[];
-
 static pte_t l0_reserved[TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
-static pte_t l1_dmap[TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
-static pte_t l2_device[TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
-static pte_t l2_kstack[TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
 
 uintptr image_phys;
 
 static pte_t *ptalloc(void);
+static pte_t *walk(pte_t *pagetable, uintptr va, int alloc);
 
 static struct spinlock kstack_lock = SPINLOCK_INIT("kstack");
 static bit_decl(kstack_slotmap, KSTACK_NSLOTS);
 static const int pt_shift[4] = {L0_SHIFT, L1_SHIFT, L2_SHIFT, L3_SHIFT};
 
-static uintptr boot_freemem;
 static uintptr boot_slot_pa;
 
 /*
@@ -67,18 +63,20 @@ static uintptr kmap_next = KMAP_BASE;
 static pte_t kmap_early[3][TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
 static uint32 kmap_early_used;
 
-/*
- * boot_alloc - hand out npages of physical RAM above the kernel image.
- *
- * Returns a PA and does not zero it: kvminit() writes through the boot slot,
- * kinit() through the direct map.
- */
-uintptr boot_alloc(uint64 npages)
+/* Index of va's entry in a table of this level */
+static int pt_index(uintptr va, int level)
 {
-    uintptr pa = boot_freemem;
+    return (int)((va >> pt_shift[level]) & (TABLE_ENTRIES - 1));
+}
 
-    boot_freemem += npages * PGSIZE;
-    return pa;
+/* The next 1 << shift boundary after va, or end if that comes first */
+static uintptr pt_next(uintptr va, uintptr end, int shift)
+{
+    uintptr next;
+
+    next = (va + (1UL << shift)) & ~((1UL << shift) - 1);
+
+    return (next < end) ? next : end;
 }
 
 static pte_t *boot_slot_pte(void)
@@ -118,76 +116,83 @@ static void boot_slot_release(void)
 /* One zeroed table page, by PA */
 static uintptr boot_pgtable(void)
 {
-    uintptr pa = boot_alloc(1);
+    uintptr pa = physmem_alloc(PGSIZE);
+
+    if (pa == 0) {
+        panic("kvminit: no memory for page tables");
+    }
 
     memset(boot_slot(pa), 0x00, PGSIZE);
+    /* No CPU may see the link to this table before the zeroes. */
+    dsb_ishst();
+
     return pa;
 }
 
-static int dmap_l1(uint64 pa)
+/* PA of the table that entry i of a table points to, created on first use */
+static uintptr boot_next_table(uintptr table, int i)
 {
-    int i = L1X(pa);
+    pte_t desc = boot_slot(table)[i];
+    uintptr next;
 
-    if (i == 0 || i == KSTACK_WINDOW_L1) {
-        panic("kvminit: RAM bank overlaps a reserved L1 slot (device/kstack)");
+    if (desc & PTE_VALID) {
+        return PTE_ADDR(desc);
     }
 
-    return i;
+    next = boot_pgtable();
+    boot_slot(table)[i] = next | PTE_VALID | PTE_TABLE;
+
+    return next;
 }
 
-/* PA of the L2 table under l1_dmap[L1X(pa)], created on first use */
-static uintptr dmap_l2(uint64 pa)
+/* Map [pa, end_pa) with entries of this level. They all lie in one table. */
+static void dmap_fill(uint64 pa, uint64 end_pa, int level)
 {
-    int i = dmap_l1(pa);
+    uintptr table = IMAGE_TO_PA(kernel_l0);
+    pte_t attr = (level == 3) ? PAGE_KERNEL : BLOCK_NORMAL;
+    pte_t *t;
+    int i;
 
-    if (!(l1_dmap[i] & PTE_VALID)) {
-        l1_dmap[i] = boot_pgtable() | PTE_VALID | PTE_TABLE;
+    for (i = 0; i < level; i++) {
+        table = boot_next_table(table, pt_index(PA_TO_KVA(pa), i));
     }
 
-    return PTE_ADDR(l1_dmap[i]);
-}
-
-/* [pa, end) in 4 KB pages. The range lies within one 2 MB block. */
-static void dmap_pages(uint64 pa, uint64 end_pa)
-{
-    uintptr l2 = dmap_l2(pa), l3;
-    pte_t *t = boot_slot(l2);
-
-    if (!(t[L2X(pa)] & PTE_VALID)) {
-        l3 = boot_pgtable();
-        boot_slot(l2)[L2X(pa)] = l3 | PTE_VALID | PTE_TABLE;
-    }
-
-    t = boot_slot(PTE_ADDR(boot_slot(l2)[L2X(pa)]));
-    for (; pa < end_pa; pa += PGSIZE) {
-        t[L3X(pa)] = pa | PAGE_KERNEL;
+    t = boot_slot(table);
+    for (; pa < end_pa; pa += 1UL << pt_shift[level]) {
+        t[pt_index(PA_TO_KVA(pa), level)] = pa | attr;
     }
 }
 
-/* [pa, end), the largest block that fits first, or 4 KB pages only. */
+/* The largest entry that fits at pa: 1 GB is level 1, 2 MB 2, 4 KB 3. */
+static int dmap_level(uint64 pa, uint64 end_pa)
+{
+    uint64 size;
+    int level;
+
+    for (level = 1; level < 3; level++) {
+        size = 1UL << pt_shift[level];
+        if ((pa & (size - 1)) == 0 && end_pa - pa >= size) {
+            break;
+        }
+    }
+
+    return level;
+}
+
+/* [pa, end_pa) with the largest entries that fit, or 4 KB pages only. */
 static void dmap_range(uint64 pa, uint64 end_pa, bool pages_only)
 {
     uint64 next;
+    int level;
 
-    while (pa < end_pa) {
-        if (!pages_only
-            && (pa & (BLOCK_SIZE_1G - 1)) == 0
-            && end_pa - pa >= BLOCK_SIZE_1G) {
-            l1_dmap[dmap_l1(pa)] = pa | BLOCK_NORMAL;
-            pa += BLOCK_SIZE_1G;
-        } else if (!pages_only
-            && (pa & (BLOCK_SIZE_2M - 1)) == 0
-            && end_pa - pa >= BLOCK_SIZE_2M) {
-            boot_slot(dmap_l2(pa))[L2X(pa)] = pa | BLOCK_NORMAL;
-            pa += BLOCK_SIZE_2M;
-        } else {
-            next = (pa | (BLOCK_SIZE_2M - 1)) + 1;
-            if (next > end_pa) {
-                next = end_pa;
-            }
-            dmap_pages(pa, next);
-            pa = next;
-        }
+    for (; pa < end_pa; pa = next) {
+        level = pages_only ? 3 : dmap_level(pa, end_pa);
+
+        /* Whole entries, up to the end of their table */
+        next = pt_next(pa, end_pa, pt_shift[level - 1]);
+        next &= ~((1UL << pt_shift[level]) - 1);
+
+        dmap_fill(pa, next, level);
     }
 }
 
@@ -201,14 +206,6 @@ static void dmap_bank(uint64 start_pa, uint64 end_pa)
     uint64 ks = image_phys;
     uint64 ke = (IMAGE_TO_PA(end) + BLOCK_SIZE_2M - 1) & ~(BLOCK_SIZE_2M - 1);
     uint64 lo, hi;
-
-    if (start_pa < BLOCK_SIZE_1G) {
-        panic("kvminit: RAM bank below 1 GB collides with the device block");
-    }
-
-    if (end_pa > ((uint64)KSTACK_WINDOW_L1 << L1_SHIFT)) {
-        panic("kvminit: RAM bank reaches the kstack window (>511 GB)");
-    }
 
     if (start_pa < ks) {
         dmap_range(start_pa, (end_pa < ks) ? end_pa : ks, false);
@@ -226,44 +223,29 @@ static void dmap_bank(uint64 start_pa, uint64 end_pa)
 }
 
 /*
- * kvminit - build the direct map and hang it under kernel_l0[0].
- *
- * l1_dmap[0] -> l2_device (1GB device MMIO)
- * l1_dmap[1..] -> RAM banks, mapped by dmap_bank()
- * l1_dmap[511] -> l2_kstack (the per-proc kstack window)
+ * kvminit - map every RAM bank into the direct map.
  *
  * Must be called after dtb_init(), which fills the physmem banks.
  */
 void kvminit(void)
 {
+    struct region bank;
+    uint64 size = 0;
     int i;
 
-    boot_freemem = PGROUNDUP(IMAGE_TO_PA(end));
+    physmem_exclude_region(image_phys, IMAGE_TO_PA(end) - image_phys);
 
-    l1_dmap[0] = IMAGE_TO_PA(l2_device) | PTE_VALID | PTE_TABLE;
-    for (i = 0; i < TABLE_ENTRIES; i++) {
-        l2_device[i] = ((pte_t)i << L2_SHIFT) | BLOCK_DEVICE;
-    }
-
-    l1_dmap[KSTACK_WINDOW_L1] = IMAGE_TO_PA(l2_kstack) | PTE_VALID | PTE_TABLE;
-
-    /* No exclusions yet, so avail == every hardware bank */
-    physmem_avail();
-    for (i = 0; i < vm_phys_nsegs; i++) {
-        dmap_bank(vm_phys_segs[i].start, vm_phys_segs[i].end);
+    for (i = 0; physmem_bank(i, &bank); i++) {
+        dmap_bank(bank.addr, bank.addr + bank.size);
+        size += bank.size;
     }
     boot_slot_release();
 
     dsb_ishst();
-    kernel_l0[0] = IMAGE_TO_PA(l1_dmap) | PTE_VALID | PTE_TABLE;
-    dsb_ishst();
     isb();
 
-    /* Withhold the kernel image and the tables above it from kalloc. */
-    physmem_exclude_region(image_phys, boot_freemem - image_phys);
-
-    printk("kvminit: DMAP mapped %lu MB RAM in %d bank(s)\n",
-        physmem_size() >> MB_SHIFT, vm_phys_nsegs);
+    printk("kvminit: direct map covers %lu MB of RAM in %d bank(s)\n",
+        size >> MB_SHIFT, i);
 }
 
 static const uint16 parange_bits[] = {32, 36, 40, 42, 44, 48, 52, 56};
@@ -319,7 +301,7 @@ static pte_t *ktable(pte_t desc)
 {
     uintptr pa = PTE_ADDR(desc);
 
-    if (pa - image_phys < IMAGE_WINDOW_SIZE) {
+    if (pa_in_image(pa)) {
         return (pte_t *)(pa - image_phys + IMAGE_BASE);
     }
 
@@ -375,7 +357,7 @@ static void kmap_one(uintptr va, uintptr pa, uint64 len, pte_t block,
 static void *kmap(uintptr pa, uint64 size, pte_t block, pte_t page)
 {
     uintptr off = pa & (PGSIZE - 1);
-    uintptr va, base;
+    uintptr va, base, block_pa;
     uint64 len, step;
 
     KASSERT(size != 0, "kmap: empty region at %#lx", pa);
@@ -385,8 +367,10 @@ static void *kmap(uintptr pa, uint64 size, pte_t block, pte_t page)
 
     acquire_spinlock(&kmap_lock);
 
-    if (len >= BLOCK_SIZE_2M && (pa & (BLOCK_SIZE_2M - 1)) == 0) {
-        kmap_next = (kmap_next + BLOCK_SIZE_2M - 1) & ~(BLOCK_SIZE_2M - 1);
+    /* For 2 MB blocks, va and pa must have the same offset within 2 MB. */
+    block_pa = (pa + BLOCK_SIZE_2M - 1) & ~(BLOCK_SIZE_2M - 1);
+    if (block_pa + BLOCK_SIZE_2M <= pa + len) {
+        kmap_next += (pa - kmap_next) & (BLOCK_SIZE_2M - 1);
     }
 
     base = kmap_next;
@@ -413,9 +397,13 @@ static void *kmap(uintptr pa, uint64 size, pte_t block, pte_t page)
 }
 
 /* Device registers */
-void *mapdev(uintptr pa, uint64 size)
+void *mapdev(const struct mmio_region *r)
 {
-    return kmap(pa, size, BLOCK_DEVICE, PAGE_DEVICE);
+    if (r->nonposted) {
+        return kmap(r->pa, r->size, BLOCK_DEVICE_NP, PAGE_DEVICE_NP);
+    }
+
+    return kmap(r->pa, r->size, BLOCK_DEVICE, PAGE_DEVICE);
 }
 
 /* Memory the kernel only reads, such as the device tree */
@@ -425,33 +413,6 @@ void *mapro(uintptr pa, uint64 size)
 }
 
 /* Per-process kernel stacks (the kstack window) */
-
-/*
- * kstack_walk - find (optionally create) the L3 PTE for a kstack-window VA.
- *
- * The window is one 1 GB L1 slot covered by the static l2_kstack. The L3 tables
- * beneath it are allocated lazily here, the first time a stack in their 2 MB
- * span is mapped. With alloc == 0, a missing L3 returns NULL (free, lookup).
- */
-static pte_t *kstack_walk(uint64 va, int alloc)
-{
-    uint64 l2i = L2X(va);
-    pte_t *l3;
-
-    if (!(l2_kstack[l2i] & PTE_VALID)) {
-        if (!alloc) {
-            return NULL;
-        }
-        l3 = ptalloc();
-        if (l3 == NULL) {
-            return NULL;
-        }
-        l2_kstack[l2i] = KVA_TO_PA((uintptr)l3) | PTE_VALID | PTE_TABLE;
-    }
-
-    l3 = (pte_t *)PA_TO_KVA(PTE_ADDR(l2_kstack[l2i]));
-    return &l3[L3X(va)];
-}
 
 /* kstack_base_va - VA of slot's lowest stack page, just above the guard. */
 static uint64 kstack_base_va(int idx)
@@ -465,7 +426,7 @@ static void kstack_unmap(uint64 base_va, int npages, struct kpage_list *free)
     pte_t *pte;
 
     for (int i = 0; i < npages; i++) {
-        pte = kstack_walk(base_va + (uint64)i * PGSIZE, 0);
+        pte = walk(kernel_l0, base_va + (uint64)i * PGSIZE, 0);
         if (pte != NULL && (*pte & PTE_VALID)) {
             kpage_defer(free, (char *)PA_TO_KVA(PTE_ADDR(*pte)));
             *pte = 0;
@@ -500,7 +461,7 @@ uint64 kstack_alloc(int idx)
     for (i = 0; i < KSTACK_PAGES; i++) {
         va = base_va + (uint64)i * PGSIZE;
 
-        pte = kstack_walk(va, 1);
+        pte = walk(kernel_l0, va, 1);
         mem = (pte != NULL) ? kpage_alloc() : NULL;
         if (pte == NULL || mem == NULL) {
             /* out of memory (L3 page or stack page) : unwind, then fail */
@@ -610,10 +571,8 @@ static pte_t *walk(pte_t *pagetable, uintptr va, int alloc)
     pte_t *pte, *next;
     int level;
 
-    KASSERT(va < MAXUVA, "walk: va %#lx out of range", va);
-
     for (level = 0; level < 3; level++) {
-        pte = &pagetable[(va >> pt_shift[level]) & (TABLE_ENTRIES - 1)];
+        pte = &pagetable[pt_index(va, level)];
 
         if (*pte & PTE_VALID) {
             /* follow table desc to next level */
@@ -651,6 +610,8 @@ int mappages(pte_t *pagetable, uintptr va, uintptr pa, uint64 sz, uint64 perm)
     pte_t *pte;
 
     KASSERT(sz != 0, "mappages: sz == 0");
+    KASSERT(va < MAXUVA && sz <= MAXUVA - va,
+        "mappages: %lu bytes at va %#lx out of range", sz, va);
     KASSERT(perm & PTE_NG, "mappages: global user mapping at va %#lx", va);
 
     a = PGROUNDDW(va);
@@ -733,6 +694,8 @@ int uvmcopy(pte_t *src, pte_t *dst, uint64 sz)
     uintptr pa, va;
     uint64 flags;
     char *mem;
+
+    KASSERT(sz <= MAXUVA, "uvmcopy: size %lu out of range", sz);
 
     for (va = USER_BASE; va < USER_BASE + sz; va += PGSIZE) {
         pte = walk(src, va, 0x0);
@@ -821,15 +784,6 @@ static bool pt_empty(const pte_t *table)
     }
 
     return true;
-}
-
-static uintptr pt_next(uintptr va, uintptr end, int shift)
-{
-    uintptr next;
-
-    next = (va + (1UL << shift)) & ~((1UL << shift) - 1);
-
-    return (next < end) ? next : end;
 }
 
 static void unmap_l3(pte_t *l3, uintptr va, uintptr end,

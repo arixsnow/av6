@@ -24,7 +24,8 @@
 #
 # Usage:
 #
-#   tools/runtests.sh [--el2] [--scenario NAME] <kernel.bin> [cpus] [mem_GiB]
+#   tools/runtests.sh [--el2] [--scenario NAME] [--ram LIST] [--without PART]
+#                     <kernel.bin> [cpus] [mem_GiB]
 #   make check
 #
 # Exit: 0 everything passed
@@ -34,13 +35,17 @@
 #
 # Note:
 #   --scenario NAME makes the kernel panic. --el2 enters it at EL2.
+#   --ram LIST replaces mem_GiB with a list of banks, size@address: 1G@1G,1G@544G.
+#     The first one starts at 1G and holds the kernel. Needs fdtput.
+#   --without gicv3 or --without mte leaves out a part AV6 needs. The kernel
+#     must name it and stop.
 
 set -u -o pipefail
 
 BOLD=$'\033[1m'; RED=$'\033[31m'; GRN=$'\033[32m'; YEL=$'\033[33m'; RST=$'\033[0m';
 
 QEMU=${QEMU:-qemu-system-aarch64}
-DEADLINE=100                # 100 * 0.1s : POLLING
+DEADLINE=100                # 100 * 0.1s : POLLING, more for each GiB
 BANNER='AV6 \[AArch64\] booting'
 
 SCENARIO=""
@@ -48,6 +53,9 @@ EL2=""
 BIN=""
 CPUS=4
 MEM=1
+RAM=""
+WITHOUT=""
+DTB=""
 LOG=""
 QEMU_PID=""
 
@@ -65,11 +73,13 @@ broke() { BROKEN+=("$1"); err "$1"; }       # the run was not fair
 die() { broke "$1"; verdict; }
 
 evidence() { grep -v '^ktest: ' "$LOG" || true; }
+panicked() { evidence | grep -q 'PANIC (cpu'; }
 
 usage() { sed -e '1d' -e '/^[^#]/,$d' -e 's/^# \{0,1\}//' "$0"; }
 
 cleanup() {
     [[ -n $QEMU_PID ]] && kill "$QEMU_PID" 2>/dev/null
+    [[ -n $DTB ]] && rm -f "$DTB"
     return 0
 }
 trap cleanup EXIT
@@ -96,6 +106,8 @@ verdict() {
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --scenario) SCENARIO="${2:?--scenario needs a name}"; shift 2 ;;
+        --ram) RAM="${2:?--ram needs a list of banks}"; shift 2 ;;
+        --without) WITHOUT="${2:?--without needs gicv3 or mte}"; shift 2 ;;
         --el2) EL2=",virtualization=on"; shift ;;
         -h|--help) usage; exit 0 ;;
         -*) die "unknown flag: $1 (see --help)" ;;
@@ -103,9 +115,18 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-BIN="${1:?usage: $0 [--el2] [--scenario NAME] <kernel.bin> [cpus] [mem_GiB]}"
+BIN="${1:?usage: $0 [--el2] [--scenario NAME] [--ram LIST] [--without PART] <kernel.bin> [cpus] [mem_GiB]}"
 CPUS="${2:-4}"
 MEM="${3:-1}"
+
+GIC=3
+MTE=on
+case "$WITHOUT" in
+    "") ;;
+    gicv3) GIC=2; COMPLAINT="dtb: no GICv3 in device tree" ;;
+    mte) MTE=off; COMPLAINT="mte_init: CPU does not implement FEAT_MTE2" ;;
+    *) die "--without takes gicv3 or mte, not $WITHOUT" ;;
+esac
 
 # preflight
 command -v "$QEMU" >/dev/null || die "$QEMU not found in PATH"
@@ -122,34 +143,81 @@ newest=$(find "$(dirname "$0")/../src" -name '*.[chs]' -newer "$BIN" -print -qui
 
 LOG="${BIN%.bin}".ktrf.log
 
+# RAM banks. QEMU has one bank at 1 GB. This gives it enough memory for the
+# highest bank and writes the list into its device tree. A bank that ends above
+# 1 TB is only described, nothing is behind it.
+bytes() {
+    case "$1" in
+        *T) echo $((${1%T} << 40)) ;;
+        *G) echo $((${1%G} << 30)) ;;
+        *M) echo $((${1%M} << 20)) ;;
+        *) echo $(($1)) ;;
+    esac
+}
+
+declare -a REG=() LOAD=(-kernel "$BIN")
+if [[ -n $RAM ]]; then
+    command -v fdtput >/dev/null || die "fdtput not found in PATH, --ram needs it"
+
+    MEM=1
+    IFS=, read -ra BANKS <<<"$RAM"
+    for bank in "${BANKS[@]}"; do
+        size=$(bytes "${bank%@*}")
+        base=$(bytes "${bank#*@}")
+        REG+=($((base >> 32)) $((base & 0xffffffff)))
+        REG+=($((size >> 32)) $((size & 0xffffffff)))
+        top=$((((base + size - 1) >> 30) + 1))
+        [[ $top -le 1024 && $((top - 1)) -gt $MEM ]] && MEM=$((top - 1))
+    done
+fi
+
+MACHINE="virt,mte=$MTE,gic-version=$GIC,memory-backend=ram$EL2"
+declare -a VM=(-cpu neoverse-n2 -smp "$CPUS" -m "${MEM}G" -nographic
+    -object "memory-backend-ram,id=ram,size=${MEM}G,reserve=off")
+
+if [[ -n $RAM ]]; then
+    DTB="${BIN%.bin}".ram.dtb
+    "$QEMU" -M "$MACHINE,dumpdtb=$DTB" "${VM[@]}" >/dev/null 2>&1
+    fdtput -t u "$DTB" /memory@40000000 reg "${REG[@]}" \
+        || die "cannot write the banks into QEMU's device tree"
+
+    # The start code is what a boot loader does last: x0 = device tree,
+    # x1 to x3 = 0, jump to the kernel.
+    LOAD=(-device "loader,file=$BIN,addr=0x40200000,force-raw=on"
+        -device "loader,file=$DTB,addr=0x48000000,force-raw=on"
+        -device "loader,addr=0x48400000,data=0xaa1f03e1d2a90000,data-len=8"
+        -device "loader,addr=0x48400008,data=0xaa1f03e3aa1f03e2,data-len=8"
+        -device "loader,addr=0x48400010,data=0xd61f0080d2a80404,data-len=8"
+        -device "loader,addr=0x48400000,cpu-num=0")
+fi
+
+DEADLINE=$((DEADLINE + 2 * MEM))
+
 # boot
 {
     echo "# runtests $(date -Is)"
     echo "# qemu: $("$QEMU" -version | head -1)"
     echo "# image: $BIN ($(stat -c '%s bytes, %y' "$BIN"))"
-    echo "# smp=$CPUS mem=${MEM}G el2=${EL2:+yes} scenario=${SCENARIO:-none}"
+    echo "# smp=$CPUS mem=${RAM:-${MEM}G} el2=${EL2:+yes} scenario=${SCENARIO:-none} without=${WITHOUT:-nothing}"
 } >"$LOG"
 
-info "booting $BIN (smp=$CPUS mem=${MEM}G)${SCENARIO:+ scenario=$SCENARIO}"
+info "booting $BIN (smp=$CPUS mem=${RAM:-${MEM}G})${SCENARIO:+ scenario=$SCENARIO}${WITHOUT:+ without=$WITHOUT}"
 
-"$QEMU" -M "virt,mte=on,gic-version=3$EL2" -cpu neoverse-n2 \
-    -smp "$CPUS" -m "${MEM}G" -nographic -kernel "$BIN" \
-    >>"$LOG" 2>&1 </dev/null &
+"$QEMU" -M "$MACHINE" "${VM[@]}" "${LOAD[@]}" >>"$LOG" 2>&1 </dev/null &
 QEMU_PID=$!
 
+# After a panic, wait until nothing was printed for half a second, so that a
+# second CPU that panics is seen too.
 alive=1
-seen=0
 size=0
+quiet=0
 for ((i = 0; i < DEADLINE; i++)); do
-    if [[ -n $SCENARIO ]]; then
-        if grep -q '^PANIC' "$LOG" 2>/dev/null; then
-            now=$(stat -c %s "$LOG")
-            [[ $seen -eq 1 && $now -eq $size ]] && break
-            seen=1
-            size=$now
-        fi
-    else
-        grep -q '^ktest: done ' "$LOG" 2>/dev/null && break
+    grep -q '^ktest: done ' "$LOG" 2>/dev/null && break
+    if panicked; then
+        now=$(stat -c %s "$LOG")
+        quiet=$((now == size ? quiet + 1 : 0))
+        size=$now
+        [[ $quiet -ge 5 ]] && break
     fi
     kill -0 "$QEMU_PID" 2>/dev/null || { alive=0; break; }
     sleep 0.1
@@ -160,6 +228,19 @@ wait "$QEMU_PID" 2>/dev/null
 QEMU_PID=""
 
 grep -qE "$BANNER" "$LOG" || die "kernel never reached its boot banner - qemu problem"
+
+# The console reports a loss together with the next message it prints.
+awk '/messages dropped/ { if (again) exit 1; again = 1; next } { again = 0 }' "$LOG" \
+    || fail "the console reported dropped messages twice in a row"
+
+if [[ -n $WITHOUT ]]; then
+    evidence | grep -Fq "PANIC (cpu0): $COMPLAINT" \
+        || fail "expected in the log: PANIC (cpu0): $COMPLAINT"
+    [[ $(evidence | grep -c 'PANIC') -eq 1 ]] \
+        || fail "expected one line with PANIC in the log"
+    [[ ${#FAILURES[@]} -eq 0 ]] && ok "the missing $WITHOUT was reported"
+    verdict
+fi
 
 if ! grep -q '^ktest: ktrf ' "$LOG"; then
     if evidence | grep -q 'PANIC'; then
@@ -183,7 +264,7 @@ if [[ -n $SCENARIO ]]; then
         evidence | grep -Fq "$want" || fail "expected in the log: $want"
     done < <(sed -n 's/^ktest: expect [0-9]* //p' "$LOG")
 
-    panics=$(evidence | grep -c 'PANIC (cpu')
+    panics=$(evidence | grep -o 'PANIC (cpu[0-9]*)' | sort -u | wc -l)
     [[ $panics -eq 1 ]] || fail "$panics CPUs panicked, expected 1"
 
     while IFS= read -r line; do
@@ -203,10 +284,13 @@ fi
 done_line=$(grep '^ktest: done ' "$LOG" || true)
 if [[ -z $done_line ]]; then
     last=$(grep '^ktest: run ' "$LOG" | tail -1)
-    if [[ $alive -eq 1 ]]; then
-        fail "kernel hung${last:+ in ${last#ktest: run }}"
+    where=${last:+ in ${last#ktest: run }}
+    if panicked; then
+        fail "kernel panicked$where: $(evidence | sed -n 's/.*PANIC (cpu[0-9]*): //p' | head -1)"
+    elif [[ $alive -eq 1 ]]; then
+        fail "kernel hung$where"
     else
-        fail "kernel stopped early${last:+ in ${last#ktest: run }}"
+        fail "kernel stopped early$where"
     fi
     verdict
 fi

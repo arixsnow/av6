@@ -54,7 +54,7 @@ static void skip_then_mark(struct ktest *inner, int *reached)
     *reached = 1;
 }
 
-static void ktest_skip_is_not_failure(struct ktest *t)
+static void ktest_skip_no_failure(struct ktest *t)
 {
     struct ktest inner;
     int reached = 0;
@@ -68,7 +68,7 @@ static void ktest_skip_is_not_failure(struct ktest *t)
     KTEST_EXPECT_EQ(t, inner.bad, 0U);
     KTEST_EXPECT(t, inner.skip != NULL);
 }
-KTEST_CASE(ktest_skip_is_not_failure);
+KTEST_CASE(ktest_skip_no_failure);
 
 static int teardown_seen;
 

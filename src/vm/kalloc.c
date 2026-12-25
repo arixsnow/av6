@@ -9,9 +9,9 @@
  * kalloc.c - Physical page allocator
  *
  * One struct page per usable physical page. The descriptors live in one array
- * carved from RAM above the kernel image and sliced across the physmem
- * segments, each segment pointing at its own slice. Holes between DRAM banks,
- * and excluded ranges inside them, get no descriptors at all.
+ * from physmem_alloc(), sliced across the physmem segments, each segment
+ * pointing at its own slice. Holes between DRAM banks, and excluded ranges
+ * inside them, get no descriptors at all.
  *
  * The freelist links descriptors, not data pages, and only pages physmem left
  * usable are on it.
@@ -50,7 +50,7 @@ struct page {
     int32 refcnt;      /* reference count (COW fork) */
 };
 
-static struct page *pages; /* descriptor array, carved from RAM */
+static struct page *pages; /* descriptor array, from physmem_alloc() */
 static uint64 npages;      /* descriptors allocated */
 
 static struct {
@@ -117,7 +117,6 @@ int kpage_is_slab(void *va)
  */
 void kinit(void)
 {
-    struct vm_phys_seg *seg;
     uint64 array_bytes, n;
     uintptr array_pa, pa;
     struct page *pg;
@@ -125,24 +124,17 @@ void kinit(void)
 
     init_spinlock(&kmem.lock, "kmem");
 
-    /*
-     * kvminit excluded the kernel image and the boot page tables, but left the
-     * segments stale.
-     */
     physmem_avail();
     npages = physmem_size() >> PGSHIFT;
 
     array_bytes = PGROUNDUP(npages * sizeof(struct page));
-    array_pa = boot_alloc(array_bytes >> PGSHIFT);
-
-    seg = physmem_seg(array_pa);
-    if ((seg == NULL) || (array_pa + array_bytes > seg->end)) {
+    array_pa = physmem_alloc(array_bytes);
+    if (array_pa == 0) {
         /* the machine's RAM is too small, not a kernel contradiction */
         panic("kinit: no room for the %lu KB page-descriptor array",
             array_bytes >> KB_SHIFT);
     }
 
-    physmem_exclude_region(array_pa, array_bytes);
     physmem_avail();
 
     pages = (struct page *)PA_TO_KVA(array_pa);
@@ -157,8 +149,7 @@ void kinit(void)
 
     /*
      * Every page of every segment is free by now. Each reachable descriptor is
-     * written exactly once, so the array needs no prior zeroing. It is raw
-     * RAM above the kernel image, never part of .bss.
+     * written exactly once, so the array needs no prior zeroing.
      */
     for (i = 0; i < vm_phys_nsegs; i++) {
         for (pa = vm_phys_segs[i].start; pa < vm_phys_segs[i].end;

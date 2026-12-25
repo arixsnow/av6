@@ -21,11 +21,12 @@
 #include <arch/gic.h>
 #include <arch/arm64.h>
 #include <arch/dtb.h>
-#include <arch/memlayout.h>
 #include <arch/mmio.h>
 #include <arch/platform.h>
+#include <arch/pmap.h>
 #include <sys/kio.h>
 #include <sys/types.h>
+#include <vm/kmalloc.h>
 
 /* GICD (Distributor) - one per system */
 #define GICD_CTLR               0x000
@@ -47,21 +48,23 @@
 #define GICD_TYPER_ITLINES_MASK 0x1fU
 
 /* One second or a spin count if CNTFRQ_EL0 reads 0 */
-#define GIC_RWP_SPINS            100000000UL
+#define GIC_WAIT_SPINS           100000000UL
 
 #define GICD_PIDR2_ARCHREV_SHIFT 4
 #define GICD_PIDR2_ARCHREV_MASK  0xF
 
 /*
- * GICR (Redistributor) - one per CPU
- * Frame sit at platform.gicr_base + cpu * gicr_stride
- * SGI_base is at offset 0x10000 within each frame. The
- * stride is one frame (0x20000) normally, or two (0x40000)
- * if the GIC adds a VLPI frame discovered from GICR_TYPER.VLPIS
- * in gic_init().
+ * GICR (Redistributor) - one per CPU, in one or more regions
+ *
+ * SGI_base is at offset 0x10000 within each frame. The next frame follows
+ * after 0x20000, or after 0x40000 if GICR_TYPER.VLPIS is set. A stride in the
+ * device tree overrides both.
  */
 #define GICR_FRAME_SIZE        0x20000
 #define GICR_FRAME_SIZE_VLPI   0x40000
+
+#define GICR_CTLR_OFF          0x000
+#define GICR_CTLR_RWP          (1U << 3)
 
 #define GICR_TYPER_OFF         0x008
 #define GICR_TYPER_VLPIS       (1UL << 1)
@@ -73,6 +76,7 @@
 #define GICR_IGROUPR0_OFF      (GICR_SGI_OFF + 0x080)
 #define GICR_ISENABLER0_OFF    (GICR_SGI_OFF + 0x100)
 #define GICR_ICENABLER0_OFF    (GICR_SGI_OFF + 0x180)
+#define GICR_ICACTIVER0_OFF    (GICR_SGI_OFF + 0x380)
 #define GICR_IPRIORITYR_OFF(N) (GICR_SGI_OFF + 0x400 + 4 * (N))
 
 #define GICR_WAKER_PSLEEP      (1U << 1)
@@ -84,11 +88,17 @@
 #define ICC_SGI1R_INTID_MASK   (0xFUL << ICC_SGI1R_INTID_SHIFT)
 #define ICC_SGI1R_IRM          (1UL << 40)
 
+struct gicr_region {
+    uintptr base;
+    uint64 size;
+};
+
 static uintptr gicd;
 static uint32 gic_nirq;
 
-/* Stride between redistributor frames. Defaults to the no-VLPI size. */
-static uint64 gicr_stride = GICR_FRAME_SIZE;
+/* Mapped by gic_init() */
+static struct gicr_region *gicr_regions;
+static uint32 gicr_nregions;
 
 /* Per-CPU redistributor frame (KVA), found once by gicr_find() at init. */
 static uintptr gicr_frame[NCPU_MAX];
@@ -176,22 +186,33 @@ static uint32 gic_typer_nirq(void)
     return (n > GIC_SPI_END) ? GIC_SPI_END : n;
 }
 
-static void gic_wait_rwp(void)
+/* Poll until the bits read 0. False if that takes more than one second. */
+static bool gic_wait_clear(uintptr reg, uint32 bits)
 {
     uint64 deadline, freq, spins;
 
     freq = read_cntfrq();
-    spins = GIC_RWP_SPINS;
+    spins = GIC_WAIT_SPINS;
     deadline = (freq != 0) ? read_cntpct() + freq : 0;
 
-    while (gicd_read32(GICD_CTLR) & GICD_CTLR_RWP) {
+    while (mmio_read32(reg) & bits) {
         if (freq != 0) {
             if (read_cntpct() >= deadline) {
-                break;
+                return false;
             }
         } else if (--spins == 0) {
-            break;
+            return false;
         }
+    }
+
+    return true;
+}
+
+/* Wait until the GIC has taken the writes made so far. */
+static void gic_wait_rwp(uintptr ctlr, uint32 rwp)
+{
+    if (!gic_wait_clear(ctlr, rwp)) {
+        pr_err("gic: register write still pending after one second\n");
     }
 }
 
@@ -205,30 +226,60 @@ static uint64 mpidr_to_affinity(uint64 mpidr)
         | (mpidr & (MPIDR_AFF2_MASK | MPIDR_AFF1_MASK | MPIDR_AFF0_MASK));
 }
 
+/* Map every redistributor region the device tree lists. */
+static void gicr_map(void)
+{
+    struct mmio_region r;
+    uint32 i;
+
+    while (dtb_gicr(gicr_nregions, &r)) {
+        gicr_nregions++;
+    }
+
+    gicr_regions = kmalloc(gicr_nregions * sizeof(*gicr_regions));
+    if (gicr_regions == NULL) {
+        panic("gic: no memory for %u redistributor regions", gicr_nregions);
+    }
+
+    for (i = 0; dtb_gicr(i, &r); i++) {
+        gicr_regions[i].base = (uintptr)mapdev(&r);
+        gicr_regions[i].size = r.size;
+    }
+}
+
+/* Distance from the redistributor with this GICR_TYPER to the next one */
+static uint64 gicr_frame_stride(uint64 typer)
+{
+    if (platform.gicr_stride != 0) {
+        return platform.gicr_stride;
+    }
+
+    return (typer & GICR_TYPER_VLPIS) ? GICR_FRAME_SIZE_VLPI : GICR_FRAME_SIZE;
+}
+
 /* Find this CPU's redistributor */
 static uintptr gicr_find(void)
 {
     uint64 target = mpidr_to_affinity(cpu_mpidr[cpuid()]);
-    uintptr frame = PA_TO_KVA(platform.gicr_base);
-    uint64 typer;
+    uint64 off, typer;
+    uint32 i;
 
-    while (true) {
-        typer = mmio_read64(frame + GICR_TYPER_OFF);
+    for (i = 0; i < gicr_nregions; i++) {
+        for (off = 0; off + GICR_FRAME_SIZE <= gicr_regions[i].size;
+            off += gicr_frame_stride(typer)) {
+            typer = mmio_read64(gicr_regions[i].base + off + GICR_TYPER_OFF);
 
-        if ((typer >> GICR_TYPER_AFF_SHIFT) == target) {
-            return frame;
+            if ((typer >> GICR_TYPER_AFF_SHIFT) == target) {
+                return gicr_regions[i].base + off;
+            }
+
+            if (typer & GICR_TYPER_LAST) {
+                break;
+            }
         }
-
-        if (typer & GICR_TYPER_LAST) {
-            break;
-        }
-
-        frame += gicr_stride;
     }
 
-    panic("gic: no redistributor frame for this CPU");
-
-    return 0; /* unreachable */
+    panic("gic: no redistributor for cpu%d, affinity %#lx", cpuid(), target);
 }
 
 uint32 gic_nirqs(void)
@@ -314,25 +365,21 @@ void gic_init(void)
 {
     uint32 archrev, i;
 
-    gicd = PA_TO_KVA(platform.gicd_base);
+    gicd = (uintptr)mapdev(&platform.gicd);
+    gicr_map();
 
     archrev = (gicd_read32(GICD_PIDR2) >> GICD_PIDR2_ARCHREV_SHIFT)
         & GICD_PIDR2_ARCHREV_MASK;
 
     if (archrev < 3) {
-        panic("gic: not a GICv3 distributor (PIDR2 ArchRev < 3");
-    }
-
-    if (mmio_read64(PA_TO_KVA(platform.gicr_base) + GICR_TYPER_OFF)
-        & GICR_TYPER_VLPIS) {
-        gicr_stride = GICR_FRAME_SIZE_VLPI;
+        panic("gic: not a GICv3 distributor (PIDR2 ArchRev < 3)");
     }
 
     gic_nirq = gic_typer_nirq();
 
     /* Disable the distributor */
     gicd_write32(GICD_CTLR, 0);
-    gic_wait_rwp();
+    gic_wait_rwp(gicd + GICD_CTLR, GICD_CTLR_RWP);
 
     for (i = GIC_SPI_BASE; i < gic_nirq; i += 32) {
         gicd_write32(GICD_IGROUPR(i >> 5), ~0U);
@@ -348,12 +395,12 @@ void gic_init(void)
         gic_irq_set_priority(i, GIC_PRIO_DEFAULT);
     }
 
-    gic_wait_rwp();
+    gic_wait_rwp(gicd + GICD_CTLR, GICD_CTLR_RWP);
 
     /* Enable then wait */
     gicd_write32(GICD_CTLR,
         GICD_CTLR_ARE_NS | GICD_CTLR_EN_GRP1NS | GICD_CTLR_EN_GRP1A);
-    gic_wait_rwp();
+    gic_wait_rwp(gicd + GICD_CTLR, GICD_CTLR_RWP);
 
     for (i = GIC_SPI_BASE; i < gic_nirq; i++) {
         gic_irq_set_affinity(i, read_mpidr());
@@ -362,15 +409,40 @@ void gic_init(void)
     gic_irq_set_priority(platform.uart_irq, GIC_PRIO_DEFAULT);
     gic_irq_enable(platform.uart_irq);
 
-    printk("gic: distributor initialized, %u SPIs\n", gic_nirq - GIC_SPI_BASE);
+    printk("gic: %u SPIs, %u redistributor region(s)\n",
+        gic_nirq - GIC_SPI_BASE, gicr_nregions);
 }
 
 void gic_inithart(void)
 {
     uintptr gicr;
 
-    gicr_frame[cpuid()] = gicr_find();
-    gicr = gicr_base();
+    gicr = gicr_find();
+    gicr_frame[cpuid()] = gicr;
+
+    /*
+     * Redistributor
+     *
+     * It may be asleep. Until it is awake, writing any CPU interface register
+     * but ICC_SRE is unpredictable, so this comes first.
+     */
+    mmio_clrbits32(gicr + GICR_WAKER_OFF, GICR_WAKER_PSLEEP);
+
+    if (!gic_wait_clear(gicr + GICR_WAKER_OFF, GICR_WAKER_CASLEEP)) {
+        panic("gic: cpu%d redistributor does not wake up", cpuid());
+    }
+
+    /* Firmware may have left SGIs or PPIs enabled. */
+    mmio_write32(gicr + GICR_ICENABLER0_OFF, ~0U);
+    mmio_write32(gicr + GICR_ICACTIVER0_OFF, ~0U);
+    gic_wait_rwp(gicr + GICR_CTLR_OFF, GICR_CTLR_RWP);
+
+    /*
+     * Set all SGIs (0-15) and PPIs (16-31) to group 1 (non-secure).
+     * A non-secure OS has no business leaving interrupts in Group 0
+     * (secure/FIQ). Individual interrupts are still gated by ISENABLER.
+     */
+    mmio_write32(gicr + GICR_IGROUPR0_OFF, ~0U);
 
     /*
      * CPU interface - enable system register access
@@ -393,26 +465,6 @@ void gic_inithart(void)
 
     /* enable group 1 (non-secure) interrupts */
     icc_write_igrpen1(1);
-
-    /*
-     * Redistributor
-     *
-     * On reset the redistributor may be asleep. Clear the
-     * processor-sleep bit, the spin until the children-asleep
-     * bit confirms it's awake
-     */
-    mmio_clrbits32(gicr + GICR_WAKER_OFF, GICR_WAKER_PSLEEP);
-
-    while (mmio_read32(gicr + GICR_WAKER_OFF) & GICR_WAKER_CASLEEP) {
-        continue;
-    }
-
-    /*
-     * Set all SGIs (0-15) and PPIs (16-31) to group 1 (non-secure).
-     * A non-secure OS has no business leaving interrupts in Group 0
-     * (secure/FIQ). Individual interrupts are still gated by ISENABLER.
-     */
-    mmio_write32(gicr + GICR_IGROUPR0_OFF, ~0U);
 
     /*
      * Timer and the panic IPI (SGI 0): flat default priority, then

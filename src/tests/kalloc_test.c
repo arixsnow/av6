@@ -15,7 +15,7 @@
 
 #define DEFER_PROBES 64
 
-static void kpage_defer_keeps_pages_allocated(struct ktest *t)
+static void kpage_defer_pages_kept(struct ktest *t)
 {
     static char *got[DEFER_PROBES];
     struct kpage_list free = {NULL};
@@ -42,4 +42,4 @@ static void kpage_defer_keeps_pages_allocated(struct ktest *t)
     kpage_free_list(&free);
     KTEST_EXPECT(t, free.head == NULL);
 }
-KTEST_CASE(kpage_defer_keeps_pages_allocated);
+KTEST_CASE(kpage_defer_pages_kept);

@@ -14,13 +14,15 @@
  * a Device-vs-Normal ordering barrier can be added here once and every
  * driver inherits it.
  *
- * AV6 maps device MMIO as Device-nGnRnE, so the architecture already
+ * AV6 maps device MMIO as Device-nGnRE, so the architecture already
  * keeps accesses to a given device non-reordered and non-gathering
  * so two mmio_*() calls to the same block stay in program order with
  * no explicit barrier. What the memory type does not cover is ordering
  * a device access against Normal memory (a descriptor written to RAM
  * before a doorbell ring), that is where a future dsb/dmb belongs.
  *
+ * A write can complete before the device has it. Where the next step needs
+ * the write to have arrived, read a register of the same device first.
  *
  * For now: every device AV6 drives (PL011, GICv3) uses 32-bit registers.
  * Wider or narrower variants get added when a device actually need one.

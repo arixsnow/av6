@@ -82,7 +82,7 @@ static void fmt_width_and_alignment(struct ktest *t)
 }
 KTEST_CASE(fmt_width_and_alignment);
 
-static void fmt_precision_on_integers(struct ktest *t)
+static void fmt_integer_precision(struct ktest *t)
 {
     FMT_EXPECT(t, "007", "%.3d", 7);
     FMT_EXPECT(t, "-007", "%.3d", -7);
@@ -94,7 +94,7 @@ static void fmt_precision_on_integers(struct ktest *t)
     FMT_EXPECT(t, "", "%.0x", 0U);
     FMT_EXPECT(t, "12345", "%.2d", 12345);
 }
-KTEST_CASE(fmt_precision_on_integers);
+KTEST_CASE(fmt_integer_precision);
 
 static void fmt_alternate_form(struct ktest *t)
 {
@@ -113,7 +113,7 @@ static void fmt_alternate_form(struct ktest *t)
 }
 KTEST_CASE(fmt_alternate_form);
 
-static void fmt_star_width_and_precision(struct ktest *t)
+static void fmt_star_arguments(struct ktest *t)
 {
     FMT_EXPECT(t, "   42", "%*d", 5, 42);
     FMT_EXPECT(t, "42   |", "%*d|", -5, 42);
@@ -122,7 +122,7 @@ static void fmt_star_width_and_precision(struct ktest *t)
     FMT_EXPECT(t, "  007", "%*.*d", 5, 3, 7);
     FMT_EXPECT(t, "ab", "%.*s", 2, "abcdef");
 }
-KTEST_CASE(fmt_star_width_and_precision);
+KTEST_CASE(fmt_star_arguments);
 
 static void fmt_length_modifiers(struct ktest *t)
 {
@@ -165,7 +165,7 @@ static void fmt_chars_and_strings(struct ktest *t)
 }
 KTEST_CASE(fmt_chars_and_strings);
 
-static void fmt_truncation_and_return_value(struct ktest *t)
+static void fmt_truncation(struct ktest *t)
 {
     char buf[8];
 
@@ -183,9 +183,9 @@ static void fmt_truncation_and_return_value(struct ktest *t)
 
     KTEST_EXPECT_EQ(t, snprintf(NULL, 0, "%08x", 1U), 8);
 }
-KTEST_CASE(fmt_truncation_and_return_value);
+KTEST_CASE(fmt_truncation);
 
-static void fmt_pointer_is_0x_and_16_digits(struct ktest *t)
+static void fmt_pointer(struct ktest *t)
 {
     FMT_EXPECT(t, "0x0000000000001234", "%p", (void *)0x1234);
     FMT_EXPECT(t, "0x0000000000000000", "%p", (void *)0);
@@ -193,9 +193,9 @@ static void fmt_pointer_is_0x_and_16_digits(struct ktest *t)
     FMT_EXPECT(t, "  0x0000000000001234", "%20p", (void *)0x1234);
     FMT_EXPECT(t, "0x0000000000001234  |", "%-20p|", (void *)0x1234);
 }
-KTEST_CASE(fmt_pointer_is_0x_and_16_digits);
+KTEST_CASE(fmt_pointer);
 
-static void fmt_null_string_and_percent_n(struct ktest *t)
+static void fmt_null_and_percent_n(struct ktest *t)
 {
     static const char *const f_n = "a%nb%d";
     const char *null = NULL;
@@ -205,9 +205,9 @@ static void fmt_null_string_and_percent_n(struct ktest *t)
     FMT_EXPECT(t, "ab5", f_n, &count, 5);
     KTEST_EXPECT_EQ(t, count, -7);
 }
-KTEST_CASE(fmt_null_string_and_percent_n);
+KTEST_CASE(fmt_null_and_percent_n);
 
-static void fmt_unknown_conversion_stops_formatting(struct ktest *t)
+static void fmt_unknown_conversion(struct ktest *t)
 {
     static const char *const f_unknown = "x%yz %d";
     static const char *const f_wide = "%ls %d";
@@ -220,4 +220,4 @@ static void fmt_unknown_conversion_stops_formatting(struct ktest *t)
     /* NOLINTNEXTLINE(clang-diagnostic-format*) */
     FMT_EXPECT(t, "50%", f_trailing);
 }
-KTEST_CASE(fmt_unknown_conversion_stops_formatting);
+KTEST_CASE(fmt_unknown_conversion);

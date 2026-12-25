@@ -34,7 +34,8 @@ struct intr_src {
     volatile int pending;  /* hardirq -> ithread work handoff */
 };
 
-static struct intr_src **intr_srcs;
+/* The GIC architecture allows no more. The controller may have fewer. */
+static struct intr_src *intr_srcs[GIC_SPI_END];
 static uint32 intr_nirq;
 
 static struct spinlock ithread_lock;
@@ -67,21 +68,10 @@ static void ithread_loop(void)
 
 void intr_init(void)
 {
-    uint64 bytes;
-
     init_spinlock(&ithread_lock, "ithread");
 
     /* The controller decides how many INTIDs exist, so it runs first. */
     intr_nirq = gic_nirqs();
-    bytes = (uint64)intr_nirq * sizeof(struct intr_src *);
-
-    intr_srcs = kmalloc(bytes);
-    if (intr_srcs == NULL) {
-        panic("intr_init: no room for %u sources (%lu bytes)", intr_nirq,
-            bytes);
-    }
-
-    memset(intr_srcs, 0, bytes);
 
     printk("intr: %u sources\n", intr_nirq);
 }

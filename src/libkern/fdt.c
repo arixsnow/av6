@@ -22,15 +22,15 @@
 #include <sys/string.h>
 #include <sys/types.h>
 
-#define FDT_MAGIC                   0xD00DFEED
-#define FDT_BEGIN_NODE              0x00000001
-#define FDT_END_NODE                0x00000002
-#define FDT_PROP                    0x00000003
-#define FDT_NOP                     0x00000004
-#define FDT_END                     0x00000009
+#define FDT_MAGIC      0xD00DFEED
+#define FDT_BEGIN_NODE 0x00000001
+#define FDT_END_NODE   0x00000002
+#define FDT_PROP       0x00000003
+#define FDT_NOP        0x00000004
+#define FDT_END        0x00000009
 
-#define FDT_FIRST_SUPPORTED_VERSION 0x02
-#define FDT_LAST_SUPPORTED_VERSION  0x11
+/* The first version whose header holds the size of the structure block */
+#define FDT_VERSION 17
 
 struct fdt_header {
     uint32 magic;
@@ -97,9 +97,10 @@ int fdt_cells(const uint32 *cells, int n, uint64 *out)
     return 1;
 }
 
-static uint32 align4(uint32 v)
+/* Words that len bytes take in the structure block, with their padding */
+static uint32 fdt_words(uint32 len)
 {
-    return (v + 3) & ~3;
+    return len / 4 + (len % 4 != 0);
 }
 
 /*
@@ -119,13 +120,12 @@ static uint32 fdt_namelen(const char *name, const char *end)
 
 /*
  * Advance over one token and describe it. Offsets and lengths come from the
- * blob, so each is checked against the block extents and against wrapping past
- * the top of the address space, which a plain range test would miss.
+ * blob, so each is checked against what is left of its block.
  */
 static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
     struct fdt_tag *tag)
 {
-    uint32 nameoff, namelen;
+    uint32 nameoff, namelen, words;
 
     if (p >= fdt->struct_end) {
         panic("fdt: structure block ends without FDT_END");
@@ -145,30 +145,29 @@ static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
                 panic("fdt: unterminated node name");
             }
 
-            p += align4(namelen) >> 2;
+            p += fdt_words(namelen);
             break;
         case FDT_PROP:
-            if (p + 2 > fdt->struct_end) {
+            if (fdt->struct_end - p < 2) {
                 panic("fdt: truncated property header");
             }
 
             tag->len = fdt32(*p++);
             nameoff = fdt32(*p++);
 
-            if (fdt->strings + nameoff >= fdt->strings_end) {
+            if (nameoff >= fdt->strings_end - fdt->strings) {
                 panic("fdt: property name outside the strings block");
             }
 
-            tag->name = fdt->strings + nameoff;
+            words = fdt_words(tag->len);
 
-            if ((const char *)p + align4(tag->len)
-                    > (const char *)fdt->struct_end
-                || (const char *)p + align4(tag->len) < (const char *)p) {
+            if (words > fdt->struct_end - p) {
                 panic("fdt: property value outside the structure block");
             }
 
+            tag->name = fdt->strings + nameoff;
             tag->value = p;
-            p += align4(tag->len) >> 2;
+            p += words;
             break;
         case FDT_END_NODE:
         case FDT_NOP:
@@ -181,16 +180,17 @@ static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
     return p;
 }
 
-/* The size of the blob, or 0 if it does not start with the magic. */
+/* The size of the blob, or 0 if this is not the header of one. */
 uint32 fdt_totalsize(const void *blob)
 {
     const struct fdt_header *header = blob;
+    uint32 size = fdt32(header->totalsize);
 
-    if (fdt32(header->magic) != FDT_MAGIC) {
+    if (fdt32(header->magic) != FDT_MAGIC || size < sizeof(*header)) {
         return 0;
     }
 
-    return fdt32(header->totalsize);
+    return size;
 }
 
 void fdt_open(struct fdt *fdt, const void *blob)
@@ -200,29 +200,34 @@ void fdt_open(struct fdt *fdt, const void *blob)
     uint32 size_struct, size_strings;
 
     header = blob;
+    totalsize = fdt_totalsize(blob);
 
-    if (fdt32(header->magic) != FDT_MAGIC) {
-        panic("fdt: no valid device tree (bad magic)");
+    if (totalsize == 0) {
+        panic("fdt: no valid device tree (bad magic or size)");
     }
 
     version = fdt32(header->version);
 
-    if (version < FDT_FIRST_SUPPORTED_VERSION
-        || fdt32(header->last_comp_version) > FDT_LAST_SUPPORTED_VERSION) {
+    /* A newer format is fine if it says it can be read as version 17. */
+    if (version < FDT_VERSION
+        || fdt32(header->last_comp_version) > FDT_VERSION) {
         panic("fdt: unsupported format version %u", version);
     }
 
-    totalsize = fdt32(header->totalsize);
     off_struct = fdt32(header->off_dt_struct);
     off_strings = fdt32(header->off_dt_strings);
     size_strings = fdt32(header->size_dt_strings);
     size_struct = fdt32(header->size_dt_struct);
 
-    if (off_struct + size_struct < off_struct
-        || off_struct + size_struct > totalsize
-        || off_strings + size_strings < off_strings
-        || off_strings + size_strings > totalsize) {
+    if (off_struct > totalsize
+        || size_struct > totalsize - off_struct
+        || off_strings > totalsize
+        || size_strings > totalsize - off_strings) {
         panic("fdt: block outside the %u-byte blob", totalsize);
+    }
+
+    if (off_struct % 4 != 0 || size_struct % 4 != 0) {
+        panic("fdt: misaligned structure block");
     }
 
     fdt->struct_start = (const uint32 *)((const char *)blob + off_struct);
@@ -230,6 +235,11 @@ void fdt_open(struct fdt *fdt, const void *blob)
         + size_struct);
     fdt->strings = (const char *)blob + off_strings;
     fdt->strings_end = fdt->strings + size_strings;
+
+    /* With this, no property name can run past the block. */
+    if (size_strings != 0 && fdt->strings_end[-1] != '\0') {
+        panic("fdt: strings block does not end with a NUL");
+    }
 }
 
 int fdt_first_node(const struct fdt *fdt, struct fdt_node *node)
@@ -397,37 +407,44 @@ int fdt_node_by_phandle(const struct fdt *fdt, uint32 phandle,
     return 0;
 }
 
-int fdt_node_is_compatible(const struct fdt *fdt, const struct fdt_node *node,
-    const char *compat)
+/* Position of string s in a property that holds a list of strings */
+int fdt_string_index(const struct fdt *fdt, const struct fdt_node *node,
+    const char *name, const char *s, uint32 *index)
 {
     const char *p;
-    uint32 len, n;
+    uint32 len, n, i;
 
-    p = fdt_getprop(fdt, node, "compatible", &len);
+    p = fdt_getprop(fdt, node, name, &len);
 
     if (p == NULL) {
         return 0;
     }
 
-    while (len > 0) {
-        for (n = 0; n < len && p[n] != '\0'; n++) {
-            continue;
-        }
+    for (i = 0; len > 0; i++) {
+        n = fdt_namelen(p, p + len);
 
-        if (n == len) {
+        if (n == 0) {
             break;
         }
 
-        if (strcmp(p, compat) == 0) {
+        if (strcmp(p, s) == 0) {
+            *index = i;
             return 1;
         }
 
-        n++;
         p += n;
         len -= n;
     }
 
     return 0;
+}
+
+int fdt_node_is_compatible(const struct fdt *fdt, const struct fdt_node *node,
+    const char *compat)
+{
+    uint32 i;
+
+    return fdt_string_index(fdt, node, "compatible", compat, &i);
 }
 
 int fdt_parent(const struct fdt *fdt, const struct fdt_node *node,
@@ -462,27 +479,23 @@ int fdt_parent(const struct fdt *fdt, const struct fdt_node *node,
     return 1;
 }
 
+/* A bus that does not say has 2 address cells and 1 size cell. */
 static int fdt_bus_cells(const struct fdt *fdt, const struct fdt_node *bus,
     int *acells, int *scells)
 {
-    uint32 v;
+    uint32 na = 2, ns = 1;
 
-    if (!fdt_prop_u32(fdt, bus, "#address-cells", &v)) {
+    fdt_prop_u32(fdt, bus, "#address-cells", &na);
+    fdt_prop_u32(fdt, bus, "#size-cells", &ns);
+
+    if (na < 1 || na > FDT_MAX_CELLS || ns < 1 || ns > FDT_MAX_CELLS) {
         return 0;
     }
 
-    *acells = (int)v;
+    *acells = (int)na;
+    *scells = (int)ns;
 
-    if (!fdt_prop_u32(fdt, bus, "#size-cells", &v)) {
-        return 0;
-    }
-
-    *scells = (int)v;
-
-    return (*acells >= 1
-        && *acells <= FDT_MAX_CELLS
-        && *scells >= 1
-        && *scells <= FDT_MAX_CELLS);
+    return 1;
 }
 
 static int fdt_range_up(const struct fdt *fdt, const struct fdt_node *bus,
@@ -799,15 +812,17 @@ static uint32 fdt_irq_unit(const struct fdt *fdt, const struct fdt_node *node,
 {
     struct fdt_node bus;
     const uint32 *reg;
-    uint32 len, na, i;
+    uint32 len, na = 2, i;
 
     reg = fdt_getprop(fdt, node, "reg", &len);
 
-    if (reg == NULL
-        || !fdt_parent(fdt, node, &bus)
-        || !fdt_prop_u32(fdt, &bus, "#address-cells", &na)
-        || na > FDT_MAX_CELLS
-        || na * 4 > len) {
+    if (reg == NULL || !fdt_parent(fdt, node, &bus)) {
+        return 0;
+    }
+
+    fdt_prop_u32(fdt, &bus, "#address-cells", &na);
+
+    if (na > FDT_MAX_CELLS || na * 4 > len) {
         return 0;
     }
 

@@ -63,6 +63,9 @@ int fdt_node_is(const struct fdt_node *node, const char *name);
 int fdt_node_is_compatible(const struct fdt *fdt, const struct fdt_node *node,
     const char *compat);
 
+int fdt_string_index(const struct fdt *fdt, const struct fdt_node *node,
+    const char *name, const char *s, uint32 *index);
+
 int fdt_parent(const struct fdt *fdt, const struct fdt_node *node,
     struct fdt_node *parent);
 

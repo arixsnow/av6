@@ -14,13 +14,16 @@
  */
 
 #include <arch/arm64.h>
+#include <arch/memlayout.h>
 #include <sys/kio.h>
+#include <sys/kmsg.h>
 #include <sys/param.h>
 #include <sys/proc.h>
 #include <sys/types.h>
 #include <tests/ktest.h>
 
 #define HELPER_WAIT_MS 100
+#define FLOOD_LINES    50
 
 static volatile int helper_up[NCPU_MAX];
 static volatile int release;
@@ -137,3 +140,72 @@ static void panic_wedge(struct ktest *t)
     panic("one CPU is wedged");
 }
 KTEST_SCENARIO(panic_wedge);
+
+static void panic_thread(void)
+{
+    helper_up[0] = 1;
+
+    while (release == 0) {
+        continue;
+    }
+
+    panic("the boot CPU is wedged");
+}
+
+/* The cases run on the boot CPU. It must be waited for like any other. */
+static void panic_wedge_boot_cpu(struct ktest *t)
+{
+    ktest_expect_output(t, "PANIC: 1 CPUs did not stop");
+    ktest_expect_output(t, "PANIC: cpu0 still running");
+
+    if (spawn(panic_thread, 0, "ktpanic") < 0 || !wait_for_helper(0)) {
+        ktest_note(t, "no other CPU is running, nothing will panic");
+    }
+
+    irq_disable();
+    release = 1;
+
+    while (true) {
+        continue;
+    }
+}
+KTEST_SCENARIO(panic_wedge_boot_cpu);
+
+/* Nothing is mapped at the string, so formatting the message faults. */
+static void panic_in_panic(struct ktest *t)
+{
+    ktest_expect_output(t, "PANIC (cpu0): the first message");
+    ktest_expect_output(t, "PANIC (cpu0): data abort");
+
+    panic("the first message %s", (const char *)KSTACK_WINDOW);
+}
+KTEST_SCENARIO(panic_in_panic);
+
+/* Adds records without printing them, faster than any console prints. */
+static void flood_thread(void)
+{
+    const char text[] = "flood\n";
+
+    helper_up[0] = 1;
+
+    while (true) {
+        kmsg_add(KERN_INFO, text, sizeof(text) - 1);
+    }
+}
+
+static void panic_in_flood(struct ktest *t)
+{
+    ktest_expect_output(t, "messages dropped");
+    ktest_expect_output(t, "PANIC (cpu0): the log is flooded");
+
+    if (spawn(flood_thread, 0, "ktflood") < 0 || !wait_for_helper(0)) {
+        ktest_note(t, "the flood never started, nothing is dropped");
+    }
+
+    for (int i = 0; i < FLOOD_LINES; i++) {
+        printk("line %d\n", i);
+    }
+
+    panic("the log is flooded");
+}
+KTEST_SCENARIO(panic_in_flood);

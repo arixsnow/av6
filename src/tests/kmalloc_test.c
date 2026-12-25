@@ -135,7 +135,7 @@ static void kmalloc_zero_size(struct ktest *t)
 KTEST_CASE(kmalloc_zero_size);
 
 /* A kfree that failed to route back exhausts the class long before this. */
-static void kmalloc_free_returns_memory(struct ktest *t)
+static void kfree_returns_memory(struct ktest *t)
 {
     void *p;
     int i;
@@ -152,4 +152,4 @@ static void kmalloc_free_returns_memory(struct ktest *t)
         kfree(p);
     }
 }
-KTEST_CASE(kmalloc_free_returns_memory);
+KTEST_CASE(kfree_returns_memory);

@@ -9,6 +9,7 @@
  * Test suite for the invariant macros.
  */
 
+#include <arch/arm64.h>
 #include <sys/kassert.h>
 #include <sys/kmsg.h>
 #include <sys/string.h>
@@ -38,24 +39,51 @@ static void kwarn_returns_condition(struct ktest *t)
 }
 KTEST_CASE(kwarn_returns_condition);
 
+#ifdef AV6_INVARIANTS
+/*
+ * Warnings from this CPU since record base, or -1 if some of those records are
+ * already overwritten. Other CPUs log at the same time.
+ */
+static int warnings_since(uint64 base)
+{
+    uint64 seq, end = kmsg_next_seq();
+    struct kmsg_desc d;
+    char buf[KMSG_RECORD_MAX];
+    int n = 0;
+
+    for (seq = base; seq < end; seq++) {
+        if (kmsg_read(seq, &d, buf) >= 6
+            && d.caller == (KMSG_CALLER_CPU | (uint32)cpuid())
+            && strncmp(buf, "WARN: ", 6) == 0) {
+            n++;
+        }
+    }
+
+    return (kmsg_first_seq() <= base) ? n : -1;
+}
+#endif
+
 static void kwarn_reports_when_armed(struct ktest *t)
 {
 #ifndef AV6_INVARIANTS
     KTEST_SKIP(t, "needs DEBUG=1");
 #else
-    struct kmsg_desc d;
-    char buf[KMSG_RECORD_MAX];
     uint64 base;
+    int n;
 
-    base = kmsg_next_seq();
-    KWARN(1);
-    KTEST_ASSERT_EQ(t, kmsg_next_seq(), base + 1);
-    KTEST_ASSERT_GT(t, kmsg_read(base, &d, buf), 0);
-    KTEST_EXPECT_EQ(t, strncmp(buf, "WARN: ", 6), 0);
+    do {
+        base = kmsg_next_seq();
+        KWARN(1);
+        n = warnings_since(base);
+    } while (n < 0);
+    KTEST_EXPECT_EQ(t, n, 1);
 
-    base = kmsg_next_seq();
-    KWARN(0);
-    KTEST_EXPECT_EQ(t, kmsg_next_seq(), base);
+    do {
+        base = kmsg_next_seq();
+        KWARN(0);
+        n = warnings_since(base);
+    } while (n < 0);
+    KTEST_EXPECT_EQ(t, n, 0);
 #endif
 }
 KTEST_CASE(kwarn_reports_when_armed);

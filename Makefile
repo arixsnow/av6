@@ -85,7 +85,7 @@ $(ASSYM_S) : $(INCLDIR)/arch/assym.h
 	@mkdir -p $(@D)
 	$(E) '  GEN       $@'
 	@echo '/* Generated from arch/assym.h -- do not edit. */' > $@
-	@sed -n 's|^#define[[:space:]]\{1,\}\([A-Z_0-9]\{1,\}\)[[:space:]]\{1,\}\([0-9][0-9a-fA-Fx]*\)[[:space:]]*\(/\*.*\)\{0,1\}$$|.equ \1, \2|p' $< >> $@
+	@sed -n 's/^#define \([A-Z0-9_]*\)  *\([0-9]\)/.equ \1, \2/p' $< >> $@
 
 # Order-only: the header must exist before the first compile. After than the .d
 # files carry the real dependency, and that is what triggers rebuilds.
@@ -177,7 +177,10 @@ MEM ?= 1
 run: build
 	$(E) '  BOOT    $(BINNAME)'
 	$(E) 'BOOTING  $(KNAME)  (smp=$(CPUS) mem=$(MEM)G)'
-	$(Q)$(QEMU) -M virt,mte=on,gic-version=3$(if $(EL2),$(comma)virtualization=on) -cpu neoverse-n2 -smp $(CPUS) -m $(MEM)G -nographic -kernel $(BINNAME)
+	$(Q)$(QEMU) \
+		-M virt,mte=on,gic-version=3$(if $(EL2),$(comma)virtualization=on) \
+		-cpu neoverse-n2 -smp $(CPUS) -m $(MEM)G \
+		-nographic -kernel $(BINNAME)
 
 # Boot a KTEST=1 kernel and let the host judge the KTRF it printed.
 check:
@@ -186,7 +189,10 @@ check:
 # Internal
 check-run: build
 	$(Q)test -n "$(KTEST)" || { echo '  check-run is internal, use: make check'; exit 1; }
-	$(Q)tools/runtests.sh $(if $(EL2),--el2) $(if $(SCENARIO),--scenario $(SCENARIO)) $(BINNAME) $(CPUS) $(MEM)
+	$(Q)tools/runtests.sh $(if $(EL2),--el2) \
+		$(if $(SCENARIO),--scenario $(SCENARIO)) \
+		$(if $(RAM),--ram $(RAM)) $(if $(WITHOUT),--without $(WITHOUT)) \
+		$(BINNAME) $(CPUS) $(MEM)
 
 # Fail on source layout the style rules reject.
 check-style:

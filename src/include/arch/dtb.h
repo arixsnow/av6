@@ -12,6 +12,8 @@
 #include <sys/fdt.h>
 #include <sys/types.h>
 
+struct mmio_region;
+
 extern int ncpus;
 
 /*
@@ -37,6 +39,9 @@ void dtb_open(uintptr pa);
 void dtb_console(void);
 void dtb_init(void);
 
+/* Redistributor region i. Returns 0 past the last one. */
+int dtb_gicr(uint32 i, struct mmio_region *r);
+
 int dtb_is_memory(const struct fdt *fdt, const struct fdt_node *node);
 int dtb_is_psci(const struct fdt *fdt, const struct fdt_node *node);
 int dtb_is_timer(const struct fdt *fdt, const struct fdt_node *node);
@@ -45,7 +50,14 @@ int dtb_is_console(const struct fdt *fdt, const struct fdt_node *node);
 uint32 dtb_intid(const struct fdt *fdt, const struct fdt_irq *irq);
 int dtb_psci_conduit(const struct fdt *fdt, const struct fdt_node *node);
 int dtb_cpu_uses_psci(const struct fdt *fdt, const struct fdt_node *cpu);
+int dtb_cpu_failed(const struct fdt *fdt, const struct fdt_node *cpu);
+uint32 dtb_timer_intid(const struct fdt *fdt, const struct fdt_node *timer);
 int dtb_cpu_mpidr(const struct fdt *fdt, const struct fdt_node *cpu, uint32 ac,
     uint64 *mpidr);
+int dtb_mmio_region(const struct fdt *fdt, const struct fdt_node *node,
+    uint32 i, struct mmio_region *r);
+int dtb_gicr_region(const struct fdt *fdt, const struct fdt_node *gic, uint32 i,
+    struct mmio_region *r);
+uint64 dtb_gicr_stride(const struct fdt *fdt, const struct fdt_node *gic);
 
 #endif /* _AV6_DTB_H_ */

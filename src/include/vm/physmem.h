@@ -14,10 +14,9 @@
  *      hardware regions    all physical RAM            -> kvminit maps these
  *      avail segments      hardware minus exclusions   -> kalloc frees these
  *
- * Exclusions are the kernel image, the boot page tables, the page descriptor
- * array, and later /reserved-memory. Filled by dtb_init() with the MMU off,
- * so the arrays are static. Memory cannot be allocated to describe where memory
- * is. Overflow panics. A bank is never silently dropped.
+ * Exclusions are the kernel image, the device tree, page 0 and whatever
+ * physmem_alloc() handed out. The arrays are static, because they are needed to
+ * find the first free page. Overflow panics. A bank is never silently dropped.
  */
 
 #ifndef _AV6_PHYSMEM_H_
@@ -54,8 +53,18 @@ extern int vm_phys_nsegs;
 /* Record a RAM bank. dtb_init() only. Sorted insert, coalescing neighbours. */
 void physmem_hardware_region(uint64 pa, uint64 size);
 
+/* Bank i, lowest first. False past the last one. */
+bool physmem_bank(int i, struct region *bank);
+
 /* Withhold a range from kalloc. Must precede physmem_avail(). */
 void physmem_exclude_region(uint64 pa, uint64 size);
+
+/*
+ * Take size bytes from the top of the highest free range that holds them, and
+ * exclude them. Returns the PA, or 0 if no range is big enough. Only for use
+ * before kinit().
+ */
+uint64 physmem_alloc(uint64 size);
 
 /* True if any part of [pa, pa + size) is excluded */
 bool physmem_excluded(uint64 pa, uint64 size);

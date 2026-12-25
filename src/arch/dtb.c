@@ -10,7 +10,7 @@
  *
  * Pulls out the handful of facts the kernel needs before it can do anything:
  * CPU count and MPIDRs, DRAM banks, the PSCI conduit, the timer frequency, and
- * the MMIO bases of the console and the interrupt controller.
+ * the registers of the console and the interrupt controller.
  *
  * One consumer per node type. The walk and its bounds live in the fdt reader.
  */
@@ -50,6 +50,7 @@ static int boot_found;
 static int cpu_overflow;
 static uint32 uart_clk_phandle;
 static struct fdt boot_fdt;
+static struct fdt_node gic_node;
 
 /* A non-zero fourth cell names a PPI partition, which AV6 does not support. */
 uint32 dtb_intid(const struct fdt *fdt, const struct fdt_irq *irq)
@@ -103,7 +104,7 @@ static void dtb_parse_cpus(const struct fdt *fdt, const struct fdt_node *cpus)
     for (ok = fdt_first_subnode(fdt, cpus, &cpu); ok;
         ok = fdt_next_subnode(fdt, cpus, &cpu)) {
 
-        if (!fdt_node_is(&cpu, "cpu")) {
+        if (!fdt_node_is(&cpu, "cpu") || dtb_cpu_failed(fdt, &cpu)) {
             continue;
         }
 
@@ -231,35 +232,79 @@ int dtb_cpu_uses_psci(const struct fdt *fdt, const struct fdt_node *cpu)
         && strcmp(method, "psci") == 0);
 }
 
+/* "fail", or "fail-" and a reason: the CPU is broken or does not exist. */
+int dtb_cpu_failed(const struct fdt *fdt, const struct fdt_node *cpu)
+{
+    const char *status;
+    uint32 len;
+
+    status = fdt_getprop(fdt, cpu, "status", &len);
+
+    return (status != NULL
+        && len > 0
+        && status[len - 1] == '\0'
+        && (strcmp(status, "fail") == 0
+            || strncmp(status, "fail-", strlen("fail-")) == 0));
+}
+
 int dtb_is_timer(const struct fdt *fdt, const struct fdt_node *node)
 {
     return (fdt_node_is_compatible(fdt, node, "arm,armv8-timer")
         || fdt_node_is_compatible(fdt, node, "arm,armv7-timer"));
 }
 
-static void dtb_parse_timer(const struct fdt *fdt, const struct fdt_node *node)
+/* The non-secure physical timer. The order is fixed if there are no names. */
+uint32 dtb_timer_intid(const struct fdt *fdt, const struct fdt_node *timer)
 {
     struct fdt_irq irq;
+    uint32 i = DT_TIMER_PHYS_NS;
+
+    if (fdt_hasprop(fdt, timer, "interrupt-names")
+        && !fdt_string_index(fdt, timer, "interrupt-names", "phys", &i)) {
+        return 0;
+    }
+
+    return fdt_irq(fdt, timer, i, &irq) ? dtb_intid(fdt, &irq) : 0;
+}
+
+static void dtb_parse_timer(const struct fdt *fdt, const struct fdt_node *node)
+{
     uint32 v;
 
     if (fdt_prop_u32(fdt, node, "clock-frequency", &v)) {
         timer_freq_dtb = v;
     }
 
-    if (fdt_irq(fdt, node, DT_TIMER_PHYS_NS, &irq)) {
-        platform.timer_irq = dtb_intid(fdt, &irq);
+    platform.timer_irq = dtb_timer_intid(fdt, node);
+}
+
+/* reg entry i of a device. nonposted-mmio is set on it or on its bus. */
+int dtb_mmio_region(const struct fdt *fdt, const struct fdt_node *node,
+    uint32 i, struct mmio_region *r)
+{
+    struct fdt_node bus;
+
+    if (!fdt_translate_reg(fdt, node, i, &r->pa, &r->size) || r->size == 0) {
+        return 0;
     }
+
+    r->nonposted = false;
+    if (fdt_hasprop(fdt, node, "nonposted-mmio")
+        || (fdt_parent(fdt, node, &bus)
+            && fdt_hasprop(fdt, &bus, "nonposted-mmio"))) {
+        r->nonposted = true;
+    }
+
+    return 1;
 }
 
 static void dtb_parse_uart(const struct fdt *fdt, const struct fdt_node *node)
 {
     struct fdt_irq irq;
-    uint64 base, size;
     uint32 v;
 
-    if (fdt_translate_reg(fdt, node, 0, &base, &size)) {
-        platform.uart_base = (uintptr)base;
-        platform.uart_size = size;
+    if (!dtb_mmio_region(fdt, node, 0, &platform.uart)) {
+        panic("dtb: console has no register range");
     }
 
     if (fdt_prop_u32(fdt, node, "clock-frequency", &v)) {
@@ -278,17 +323,50 @@ int dtb_is_gic(const struct fdt *fdt, const struct fdt_node *node)
     return fdt_node_is_compatible(fdt, node, "arm,gic-v3");
 }
 
+/* reg holds the distributor first, then the redistributor regions. */
+int dtb_gicr_region(const struct fdt *fdt, const struct fdt_node *gic, uint32 i,
+    struct mmio_region *r)
+{
+    uint32 n;
+
+    if (!fdt_prop_u32(fdt, gic, "#redistributor-regions", &n)) {
+        n = 1;
+    }
+
+    return i < n && dtb_mmio_region(fdt, gic, 1 + i, r);
+}
+
+uint64 dtb_gicr_stride(const struct fdt *fdt, const struct fdt_node *gic)
+{
+    const uint32 *p;
+    uint64 stride;
+    uint32 len;
+
+    p = fdt_getprop(fdt, gic, "redistributor-stride", &len);
+
+    if (p == NULL || !fdt_cells(p, (int)(len / 4), &stride)) {
+        return 0;
+    }
+
+    return stride;
+}
+
+int dtb_gicr(uint32 i, struct mmio_region *r)
+{
+    return dtb_gicr_region(&boot_fdt, &gic_node, i, r);
+}
+
 static void dtb_parse_gic(const struct fdt *fdt, const struct fdt_node *node)
 {
-    uint64 base;
+    struct mmio_region r;
 
-    if (fdt_translate_reg(fdt, node, 0, &base, NULL)) {
-        platform.gicd_base = (uintptr)base;
+    if (!dtb_mmio_region(fdt, node, 0, &platform.gicd)
+        || !dtb_gicr_region(fdt, node, 0, &r)) {
+        panic("dtb: %s: no distributor or redistributor range", node->name);
     }
 
-    if (fdt_translate_reg(fdt, node, 1, &base, NULL)) {
-        platform.gicr_base = (uintptr)base;
-    }
+    gic_node = *node;
+    platform.gicr_stride = dtb_gicr_stride(fdt, node);
 }
 
 int dtb_is_console(const struct fdt *fdt, const struct fdt_node *node)
@@ -336,6 +414,7 @@ void dtb_open(uintptr pa)
         panic("dtb: no usable device tree at %#lx, size %u", pa, size);
     }
 
+    physmem_exclude_region(pa, size);
     fdt_open(&boot_fdt, mapro(pa, size));
 }
 
@@ -349,10 +428,6 @@ void dtb_console(void)
     }
 
     dtb_parse_uart(&boot_fdt, &console);
-
-    if (platform.uart_base == 0 || platform.uart_size == 0) {
-        panic("dtb: console has no register range");
-    }
 
     if (platform.uart_clk == 0
         && uart_clk_phandle != 0
@@ -401,6 +476,10 @@ void dtb_init(void)
         panic("dtb: no usable /memory node in device tree");
     }
 
+    if (platform.gicd.size == 0) {
+        panic("dtb: no GICv3 in device tree");
+    }
+
     if (platform.uart_irq == 0) {
         panic("dtb: uart interrupt not described in device tree");
     }
@@ -414,10 +493,9 @@ void dtb_init(void)
 
     printk("dtb: PSCI conduit = %s\n", dtb_psci_conduit_name(psci_conduit));
 
-    printk("platform: uart=%p irq=%u clk=%u Hz\n", (void *)platform.uart_base,
+    printk("platform: uart=%#lx irq=%u clk=%u Hz\n", platform.uart.pa,
         platform.uart_irq, platform.uart_clk);
 
-    printk("platform: gicd=%p gicr=%p timer irq=%u\n",
-        (void *)platform.gicd_base, (void *)platform.gicr_base,
+    printk("platform: gicd=%#lx timer irq=%u\n", platform.gicd.pa,
         platform.timer_irq);
 }
