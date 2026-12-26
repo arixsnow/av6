@@ -19,7 +19,7 @@
 #define FDT_PROP       3
 #define FDT_END        9
 
-#define SW_HDR_WORDS   14
+#define SW_HDR_WORDS   26 /* the header and the memory reservation block */
 #define SW_WORDS       2048
 #define SW_STRINGS     512
 
@@ -27,6 +27,14 @@ static uint32 sw_buf[SW_WORDS];
 static char sw_str[SW_STRINGS];
 static uint32 sw_n, sw_slen;
 static int sw_err;
+
+/* Only 0, 0 ends the list. */
+static const uint64 sw_reserves[4][2] = {
+    {0x80000000, 0x10000},
+    {0x900000000, 0},
+    {0, 0x1000},
+    {0, 0},
+};
 
 static void sw_data(const void *p, uint32 len)
 {
@@ -114,7 +122,7 @@ static void sw_prop_cells(const char *name, const uint32 *v, uint32 n)
 
 static const void *sw_finish(void)
 {
-    uint32 off_str;
+    uint32 off_str, i;
 
     sw_cell(FDT_END);
 
@@ -135,6 +143,11 @@ static const void *sw_finish(void)
     sw_buf[7] = 0;
     sw_buf[8] = fdt32(sw_slen);
     sw_buf[9] = fdt32(off_str - (SW_HDR_WORDS << 2));
+
+    for (i = 0; i < 8; i++) {
+        sw_buf[10 + 2 * i] = fdt32((uint32)(sw_reserves[i / 2][i % 2] >> 32));
+        sw_buf[11 + 2 * i] = fdt32((uint32)sw_reserves[i / 2][i % 2]);
+    }
 
     return sw_buf;
 }
@@ -323,6 +336,22 @@ static const void *fdt_fixture(void)
                 sw_begin("sram@700000000");
                     SW_CELLS("reg", 7, 0, 0x1000);
                 sw_end();
+            sw_end();
+        sw_end();
+        sw_begin("reserved-memory");
+            SW_CELLS("#address-cells", 2);
+            SW_CELLS("#size-cells", 2);
+            SW_EMPTY("ranges");
+            sw_begin("two@880000000");
+                SW_CELLS("reg", 8, 0x80000000, 0, 0x1000,
+                    8, 0x90000000, 0, 0x2000);
+                SW_EMPTY("no-map");
+            sw_end();
+            sw_begin("later");
+                SW_CELLS("size", 0, 0x400000);
+            sw_end();
+            sw_begin("short@80000000");
+                SW_CELLS("reg", 0, 0x80000000, 0x1000);
             sw_end();
         sw_end();
         sw_begin("plain-bus");
@@ -862,6 +891,59 @@ static void fdt_hasprop_empty(struct ktest *t)
     KTEST_EXPECT(t, !fdt_hasprop(&fdt, &node, "interrupt-map"));
 }
 KTEST_CASE(fdt_hasprop_empty);
+
+static void fdt_memreserve_list(struct ktest *t)
+{
+    struct fdt fdt;
+    uint64 addr, size;
+
+    KTEST_ASSERT(t, fdt_fixture() != NULL);
+    fdt_open(&fdt, sw_buf);
+
+    for (uint32 i = 0; i < 3; i++) {
+        KTEST_ASSERT(t, fdt_memreserve(&fdt, i, &addr, &size));
+        KTEST_EXPECT_EQ(t, addr, sw_reserves[i][0]);
+        KTEST_EXPECT_EQ(t, size, sw_reserves[i][1]);
+    }
+
+    KTEST_EXPECT(t, !fdt_memreserve(&fdt, 3, &addr, &size));
+}
+KTEST_CASE(fdt_memreserve_list);
+
+static void fdt_reg_count_ranges(struct ktest *t)
+{
+    struct fdt fdt;
+    struct fdt_node node;
+    uint64 addr, size;
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/reserved-memory/two"));
+    KTEST_EXPECT_EQ(t, fdt_reg_count(&fdt, &node), 2);
+    KTEST_ASSERT(t, fdt_translate_reg(&fdt, &node, 1, &addr, &size));
+    KTEST_EXPECT_EQ(t, addr, 0x890000000UL);
+    KTEST_EXPECT_EQ(t, size, 0x2000UL);
+
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/reserved-memory/later"));
+    KTEST_EXPECT_EQ(t, fdt_reg_count(&fdt, &node), 0);
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/reserved-memory/short"));
+    KTEST_EXPECT_EQ(t, fdt_reg_count(&fdt, &node), -1);
+    KTEST_ASSERT(t, fdt_fixture_path(&fdt, &node, "/oversize/dev"));
+    KTEST_EXPECT_EQ(t, fdt_reg_count(&fdt, &node), -1);
+}
+KTEST_CASE(fdt_reg_count_ranges);
+
+static void panic_reserve_no_end(struct ktest *t)
+{
+    struct fdt fdt;
+
+    ktest_expect_output(t, "fdt: memory reservation block has no end");
+
+    KTEST_ASSERT(t, fdt_fixture() != NULL);
+    /* The block starts 16 bytes before the end of the tree. */
+    sw_buf[4] = fdt32((fdt32(sw_buf[1]) & ~7U) - 16);
+
+    fdt_open(&fdt, sw_buf);
+}
+KTEST_SCENARIO(panic_reserve_no_end);
 
 /* A length that becomes 0 when it is rounded up to whole words */
 static void panic_damaged_tree(struct ktest *t)

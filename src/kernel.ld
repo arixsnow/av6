@@ -14,7 +14,7 @@
 
 OUTPUT_FORMAT("elf64-littleaarch64")
 OUTPUT_ARCH(aarch64)
-ENTRY(_head)
+ENTRY(stext)
 
 IMAGE_BASE = 0xFFFF800000000000;
 SEGMENT_ALIGN = 0x10000;
@@ -23,7 +23,6 @@ IMAGE_WINDOW_SIZE = 0x800000;
 SECTIONS
 {
     . = IMAGE_BASE;
-    PROVIDE(_head = .);
     PROVIDE(stext = .);
 
     .text : AT(ADDR(.text) - IMAGE_BASE) {
@@ -56,8 +55,6 @@ SECTIONS
         *(.data .data.*)
     }
 
-    PROVIDE(edata = .);
-
     .bss (NOLOAD) : AT(ADDR(.bss) - IMAGE_BASE) {
         . = ALIGN(8);
         PROVIDE(__bss_start = .);
@@ -73,9 +70,8 @@ SECTIONS
      */
     . = ALIGN(0x8000);
     .stack (NOLOAD) : AT(ADDR(.stack) - IMAGE_BASE) {
-        PROVIDE(_stack_base = .);
+        PROVIDE(__stack_start = .);
         . += 0x8000 * NCPU_MAX;
-        PROVIDE(_stack_top = .);
     }
 
     /* Built with the MMU off, so outside .bss. */

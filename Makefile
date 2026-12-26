@@ -191,7 +191,8 @@ check-run: build
 	$(Q)test -n "$(KTEST)" || { echo '  check-run is internal, use: make check'; exit 1; }
 	$(Q)tools/runtests.sh $(if $(EL2),--el2) \
 		$(if $(SCENARIO),--scenario $(SCENARIO)) \
-		$(if $(RAM),--ram $(RAM)) $(if $(WITHOUT),--without $(WITHOUT)) \
+		$(if $(RAM),--ram $(RAM)) $(if $(RESERVE),--reserve $(RESERVE)) \
+		$(if $(WITHOUT),--without $(WITHOUT)) \
 		$(BINNAME) $(CPUS) $(MEM)
 
 # Fail on source layout the style rules reject.

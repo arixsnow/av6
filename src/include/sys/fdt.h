@@ -27,6 +27,8 @@ struct fdt {
     const uint32 *struct_end;
     const char *strings;
     const char *strings_end;
+    const uint32 *reserves;
+    uint32 nreserves;
 };
 
 /* props is the first token inside the node. The root node is depth 0. */
@@ -48,6 +50,9 @@ struct fdt_irq {
 
 uint32 fdt_totalsize(const void *blob);
 void fdt_open(struct fdt *fdt, const void *blob);
+
+/* Entry i of the memory reservation block. Returns 0 past the last one. */
+int fdt_memreserve(const struct fdt *fdt, uint32 i, uint64 *addr, uint64 *size);
 
 /* Iterators return 0 when there is nothing left. */
 int fdt_first_node(const struct fdt *fdt, struct fdt_node *node);
@@ -73,6 +78,9 @@ int fdt_node_is_available(const struct fdt *fdt, const struct fdt_node *node);
 
 int fdt_find_path(const struct fdt *fdt, const char *path, uint32 len,
     struct fdt_node *node);
+
+/* Entries in reg. 0 if the node has none, -1 if reg is malformed. */
+int fdt_reg_count(const struct fdt *fdt, const struct fdt_node *node);
 
 int fdt_translate_reg(const struct fdt *fdt, const struct fdt_node *node,
     uint32 index, uint64 *addrp, uint64 *sizep);

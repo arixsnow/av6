@@ -70,10 +70,7 @@ static struct page *pa_to_page(uintptr pa)
     return &seg->first_page[(pa - seg->start) >> PGSHIFT];
 }
 
-/*
- * Descriptor -> PA. Scans the segments, for the same reason physmem_seg() does:
- * there are one to four of them.
- */
+/* Descriptor -> PA. Scans the segments, as physmem_seg() does. */
 static uintptr page_to_pa(struct page *pg)
 {
     uint64 n;

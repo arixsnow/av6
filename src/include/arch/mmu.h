@@ -228,10 +228,6 @@
     (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
         | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN)
 
-#define BLOCK_KERNEL_TEXT                                            \
-    (PTE_VALID | PTE_BLOCK | PTE_ATTRINDX(MT_NORMAL) | PTE_AP_RO_EL1 \
-        | PTE_SH_INNER | PTE_AF | PTE_UXN)
-
 /*
  * Page descriptor template (L3 user mappings)
  *

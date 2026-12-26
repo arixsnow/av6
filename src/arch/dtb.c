@@ -9,8 +9,9 @@
  * dtb.c
  *
  * Pulls out the handful of facts the kernel needs before it can do anything:
- * CPU count and MPIDRs, DRAM banks, the PSCI conduit, the timer frequency, and
- * the registers of the console and the interrupt controller.
+ * CPU count and MPIDRs, DRAM banks, the memory the firmware reserves, the PSCI
+ * conduit, the timer frequency, and the registers of the console and the
+ * interrupt controller.
  *
  * One consumer per node type. The walk and its bounds live in the fdt reader.
  */
@@ -19,6 +20,7 @@
 #include <arch/arm64.h>
 #include <arch/gic.h>
 #include <arch/memlayout.h>
+#include <arch/mmu.h>
 #include <arch/platform.h>
 #include <arch/pmap.h>
 #include <sys/fdt.h>
@@ -50,6 +52,7 @@ static int boot_found;
 static int cpu_overflow;
 static uint32 uart_clk_phandle;
 static struct fdt boot_fdt;
+static struct region boot_fdt_pages;
 static struct fdt_node gic_node;
 
 /* A non-zero fourth cell names a PPI partition, which AV6 does not support. */
@@ -166,6 +169,90 @@ static void dtb_parse_memory(const struct fdt *fdt, const struct fdt_node *node)
         if (size > 0) {
             physmem_hardware_region(base, size);
             nbanks++;
+        }
+    }
+}
+
+static bool regions_overlap(const struct region *a, const struct region *b)
+{
+    if (a->addr < b->addr) {
+        return b->addr - a->addr < a->size;
+    }
+
+    return a->addr - b->addr < b->size;
+}
+
+/* The kernel and its device tree stay mapped, and neither can move. */
+static void dtb_check_nomap(const char *name, const struct region *nomap)
+{
+    const struct region kernel = {image_phys, IMAGE_TO_PA(end) - image_phys};
+
+    if (regions_overlap(nomap, &kernel)) {
+        panic("dtb: no-map region %s overlaps the kernel at %#lx", name,
+            kernel.addr);
+    }
+
+    if (regions_overlap(nomap, &boot_fdt_pages)) {
+        panic("dtb: no-map region %s overlaps the device tree at %#lx", name,
+            boot_fdt_pages.addr);
+    }
+}
+
+/* One /reserved-memory region, which can have several ranges. */
+static void dtb_parse_reserved(const struct fdt *fdt,
+    const struct fdt_node *node)
+{
+    int nomap = fdt_hasprop(fdt, node, "no-map");
+    int n = fdt_reg_count(fdt, node);
+    struct region range;
+    int i;
+
+    if (n < 0) {
+        panic("dtb: reserved region %s has a malformed reg", node->name);
+    }
+
+    /* With only a size, the address is for the kernel to choose. */
+    if (n == 0) {
+        printk("dtb: reserved region %s has no address, skipped\n", node->name);
+    }
+
+    for (i = 0; i < n; i++) {
+        if (!fdt_translate_reg(fdt, node, (uint32)i, &range.addr,
+                &range.size)) {
+            panic("dtb: reserved region %s has an unusable address",
+                node->name);
+        }
+
+        if (nomap != 0 && range.size != 0) {
+            dtb_check_nomap(node->name, &range);
+            physmem_nomap_region(range.addr, range.size);
+        } else {
+            physmem_exclude_region(range.addr, range.size);
+        }
+    }
+}
+
+/* Must run before the first physmem_alloc(). */
+static void dtb_reserve_memory(const struct fdt *fdt)
+{
+    static const char path[] = "/reserved-memory";
+    struct fdt_node parent, node;
+    uint64 addr, size;
+    uint32 i;
+    int ok;
+
+    for (i = 0; fdt_memreserve(fdt, i, &addr, &size); i++) {
+        physmem_exclude_region(addr, size);
+    }
+
+    if (!fdt_find_path(fdt, path, sizeof(path) - 1, &parent)) {
+        return;
+    }
+
+    for (ok = fdt_first_subnode(fdt, &parent, &node); ok != 0;
+        ok = fdt_next_subnode(fdt, &parent, &node)) {
+        if (fdt_node_is_available(fdt, &node)) {
+            dtb_parse_reserved(fdt, &node);
         }
     }
 }
@@ -415,6 +502,8 @@ void dtb_open(uintptr pa)
     }
 
     physmem_exclude_region(pa, size);
+    boot_fdt_pages.addr = PGROUNDDW(pa);
+    boot_fdt_pages.size = PGROUNDUP(pa + size) - PGROUNDDW(pa);
     fdt_open(&boot_fdt, mapro(pa, size));
 }
 
@@ -487,6 +576,8 @@ void dtb_init(void)
     if (platform.timer_irq == 0) {
         panic("dtb: timer interrupt not described in device tree");
     }
+
+    dtb_reserve_memory(fdt);
 
     printk("dtb: %d CPUs\n", ncpus);
     physmem_print();

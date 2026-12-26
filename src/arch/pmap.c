@@ -197,11 +197,11 @@ static void dmap_range(uint64 pa, uint64 end_pa, bool pages_only)
 }
 
 /*
- * Map one RAM bank into the direct map. The 2 MB blocks that hold the image
+ * Map a range of RAM into the direct map. The 2 MB blocks that hold the image
  * get 4 KB pages, so its alias can later be made read-only without splitting
  * a block in use.
  */
-static void dmap_bank(uint64 start_pa, uint64 end_pa)
+static void dmap_ram(uint64 start_pa, uint64 end_pa)
 {
     uint64 ks = image_phys;
     uint64 ke = (IMAGE_TO_PA(end) + BLOCK_SIZE_2M - 1) & ~(BLOCK_SIZE_2M - 1);
@@ -223,29 +223,31 @@ static void dmap_bank(uint64 start_pa, uint64 end_pa)
 }
 
 /*
- * kvminit - map every RAM bank into the direct map.
+ * kvminit - map all RAM into the direct map, except for the no-map regions.
  *
- * Must be called after dtb_init(), which fills the physmem banks.
+ * Must be called after dtb_init(), which fills the physmem lists.
  */
 void kvminit(void)
 {
-    struct region bank;
-    uint64 size = 0;
-    int i;
+    struct region range;
+    uint64 pa, size = 0;
+    int n = 0;
 
     physmem_exclude_region(image_phys, IMAGE_TO_PA(end) - image_phys);
 
-    for (i = 0; physmem_bank(i, &bank); i++) {
-        dmap_bank(bank.addr, bank.addr + bank.size);
-        size += bank.size;
+    for (pa = 0; physmem_next_mapped(pa, &range);
+        pa = range.addr + range.size) {
+        dmap_ram(range.addr, range.addr + range.size);
+        size += range.size;
+        n++;
     }
     boot_slot_release();
 
     dsb_ishst();
     isb();
 
-    printk("kvminit: direct map covers %lu MB of RAM in %d bank(s)\n",
-        size >> MB_SHIFT, i);
+    printk("kvminit: direct map covers %lu MB of RAM in %d range(s)\n",
+        size >> MB_SHIFT, n);
 }
 
 static const uint16 parange_bits[] = {32, 36, 40, 42, 44, 48, 52, 56};

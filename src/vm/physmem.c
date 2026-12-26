@@ -9,14 +9,15 @@
  * physmem.c - physical memory map
  *
  * Hardware regions come from the device tree. Exclusions are the ranges already
- * in use: the image, the device tree, and what physmem_alloc() handed out.
- * physmem_avail() subtracts the second list from the first and publishes what
- * survives as vm_phys_segs[], the only memory kalloc may ever put on its free
- * list.
+ * in use: the image, the device tree, what the firmware reserves, and what
+ * physmem_alloc() handed out. physmem_avail() subtracts the second list from
+ * the first and publishes what survives as vm_phys_segs[], the only memory
+ * kalloc may ever put on its free list. The direct map covers the banks except
+ * for the no-map regions.
  *
- * Both lists are kept sorted and coalesced, so the subtract is one ordered
- * walk. All of this runs before an allocator exists, so the arrays are static
- * and overflow panics rather than dropping a bank.
+ * The lists are kept sorted and coalesced, so a subtract is one ordered walk.
+ * All of this runs before an allocator exists, so the arrays are static and
+ * overflow panics rather than dropping a bank.
  *
  * Rounding is deliberately asymmetric: hardware regions shrink to whole pages,
  * exclusions grow to whole pages. Both err towards handing out less.
@@ -32,8 +33,10 @@
 
 static struct region hwregions[MAX_HWCNT];
 static struct region exregions[MAX_EXCNT];
+static struct region nomaps[MAX_EXCNT];
 static int hwcnt;
 static int excnt;
+static int nomapcnt;
 
 struct vm_phys_seg vm_phys_segs[VM_PHYSSEG_MAX];
 int vm_phys_nsegs;
@@ -163,37 +166,87 @@ bool physmem_bank(int i, struct region *bank)
     return true;
 }
 
-/* Withhold a range from kalloc. Grows to whole pages. */
-void physmem_exclude_region(uint64 pa, uint64 size)
+bool physmem_nomap(int i, struct region *region)
+{
+    if (i >= nomapcnt) {
+        return false;
+    }
+
+    *region = nomaps[i];
+    return true;
+}
+
+/* Insert a range into an exclusion list. Grows to whole pages. */
+static int insert_excluded(struct region *regions, int cnt, uint64 pa,
+    uint64 size)
 {
     uint64 start, end;
-    int n;
+
+    if (size == 0 || pa >= DMAP_SIZE) {
+        return cnt;
+    }
+
+    /* No bank reaches further, and pa + size cannot wrap. */
+    if (size > DMAP_SIZE - pa) {
+        size = DMAP_SIZE - pa;
+    }
 
     start = PGROUNDDW(pa);
     end = PGROUNDUP(pa + size);
 
-    if (start >= end) {
-        return;
-    }
-
-    n = insert_region(exregions, excnt, MAX_EXCNT, start, end - start);
-    if (n < 0) {
+    cnt = insert_region(regions, cnt, MAX_EXCNT, start, end - start);
+    if (cnt < 0) {
         panic("physmem: too many excluded regions (max %d)", MAX_EXCNT);
     }
 
-    excnt = n;
+    return cnt;
 }
 
-bool physmem_excluded(uint64 pa, uint64 size)
+void physmem_exclude_region(uint64 pa, uint64 size)
 {
-    uint64 end;
+    excnt = insert_excluded(exregions, excnt, pa, size);
+}
+
+void physmem_nomap_region(uint64 pa, uint64 size)
+{
+    nomapcnt = insert_excluded(nomaps, nomapcnt, pa, size);
+    physmem_exclude_region(pa, size);
+}
+
+/* The first part of [start, end) that no region covers. False if none. */
+static bool first_gap(const struct region *regions, int cnt, uint64 start,
+    uint64 end, struct region *gap)
+{
     int i;
 
-    end = pa + size;
+    for (i = 0; i < cnt && regions[i].addr < end; i++) {
+        if (regions[i].addr > start) {
+            end = regions[i].addr;
+        } else if (regions[i].addr + regions[i].size > start) {
+            start = regions[i].addr + regions[i].size;
+        }
+    }
 
-    for (i = 0; i < excnt; i++) {
-        if (pa < exregions[i].addr + exregions[i].size
-            && end > exregions[i].addr) {
+    if (start >= end) {
+        return false;
+    }
+
+    gap->addr = start;
+    gap->size = end - start;
+
+    return true;
+}
+
+bool physmem_next_mapped(uint64 pa, struct region *range)
+{
+    uint64 start, end;
+    int i;
+
+    for (i = 0; i < hwcnt; i++) {
+        start = (hwregions[i].addr > pa) ? hwregions[i].addr : pa;
+        end = hwregions[i].addr + hwregions[i].size;
+
+        if (first_gap(nomaps, nomapcnt, start, end, range)) {
             return true;
         }
     }
@@ -201,76 +254,43 @@ bool physmem_excluded(uint64 pa, uint64 size)
     return false;
 }
 
-static void add_seg(uint64 start, uint64 end)
+static void add_seg(const struct region *range)
 {
     struct vm_phys_seg *seg;
 
-    if (start >= end) {
-        return;
-    }
-
-    if (vm_phys_nsegs >= VM_PHYSSEG_MAX) {
-        panic("physmem: too many segments (max %d)", VM_PHYSSEG_MAX);
-    }
+    KASSERT(vm_phys_nsegs < VM_PHYSSEG_MAX, "physmem: more than %d segments",
+        VM_PHYSSEG_MAX);
 
     seg = &vm_phys_segs[vm_phys_nsegs++];
-    seg->start = start;
-    seg->end = end;
+    seg->start = range->addr;
+    seg->end = range->addr + range->size;
     seg->first_page = NULL;
 }
 
 /*
- * Subtract the exclusions from the hardware regions. Both lists are sorted and
- * non-overlapping, so each bank is walked once against the exclusions that can
- * reach it.
- * Idempotent: kinit() runs this twice, once to size the descriptor array, and
- * again after excluding the array itself.
+ * Publish what the exclusions leave of the banks. Idempotent: kinit() runs this
+ * twice, once to size the descriptor array, and again after excluding the array
+ * itself.
  */
 void physmem_avail(void)
 {
-    uint64 start, end, xstart, xend;
-    int hwi, exi;
+    struct region gap;
+    uint64 start, end;
+    int i;
 
     KASSERT(vm_phys_nsegs == 0 || vm_phys_segs[0].first_page == NULL,
         "physmem: the segments already belong to kalloc");
 
     vm_phys_nsegs = 0;
 
-    for (hwi = 0; hwi < hwcnt; hwi++) {
-        start = hwregions[hwi].addr;
-        end = start + hwregions[hwi].size;
+    for (i = 0; i < hwcnt; i++) {
+        start = hwregions[i].addr;
+        end = start + hwregions[i].size;
 
-        for (exi = 0; exi < excnt; exi++) {
-            xstart = exregions[exi].addr;
-            xend = xstart + exregions[exi].size;
-
-            if (xend <= start) {
-                continue;
-            }
-
-            if (xstart >= end) {
-                break; /* sorted: nothing later reaches this bank */
-            }
-
-            if (xstart <= start) {
-                start = xend; /* clips the front, or cover the bank */
-                if (start >= end) {
-                    break;
-                }
-
-                continue;
-            }
-
-            if (xend >= end) {
-                end = xstart; /* clips the tail */
-                break;
-            }
-
-            add_seg(start, xstart); /* strictly interior: split the bank */
-            start = xend;
+        while (first_gap(exregions, excnt, start, end, &gap)) {
+            add_seg(&gap);
+            start = gap.addr + gap.size;
         }
-
-        add_seg(start, end);
     }
 }
 
@@ -321,38 +341,25 @@ uint64 physmem_size(void)
     return size;
 }
 
-uint64 physmem_start(void)
-{
-    if (hwcnt == 0) {
-        panic("physmem: no memory banks");
-    }
-
-    return hwregions[0].addr;
-}
-
-uint64 physmem_end(void)
-{
-    if (hwcnt == 0) {
-        panic("physmem: no memory banks");
-    }
-
-    return hwregions[hwcnt - 1].addr + hwregions[hwcnt - 1].size;
-}
-
 void physmem_print(void)
 {
+    struct region r;
     int i;
 
-    for (i = 0; i < hwcnt; i++) {
-        printk("physmem: bank %d: %#lx-%#lx (%lu MB)\n", i, hwregions[i].addr,
-            hwregions[i].addr + hwregions[i].size,
-            hwregions[i].size >> MB_SHIFT);
+    for (i = 0; physmem_bank(i, &r); i++) {
+        printk("physmem: bank %d: %#lx-%#lx (%lu MB)\n", i, r.addr,
+            r.addr + r.size, r.size >> MB_SHIFT);
     }
 
     for (i = 0; i < excnt; i++) {
         printk("physmem: reserved: %#lx-%#lx (%lu KB)\n", exregions[i].addr,
             exregions[i].addr + exregions[i].size,
             exregions[i].size >> KB_SHIFT);
+    }
+
+    for (i = 0; physmem_nomap(i, &r); i++) {
+        printk("physmem: not mapped: %#lx-%#lx (%lu KB)\n", r.addr,
+            r.addr + r.size, r.size >> KB_SHIFT);
     }
 
     for (i = 0; i < vm_phys_nsegs; i++) {

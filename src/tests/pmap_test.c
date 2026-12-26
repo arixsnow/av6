@@ -24,7 +24,8 @@
 #define PAR_PA(par)   ((par) & 0x0000FFFFFFFFF000UL)
 #define PAR_ATTR(par) ((par) >> 56)
 
-extern char _head[], stext[], etext[], erodata[];
+extern char stext[], etext[], erodata[];
+extern pte_t idmap_l0[TABLE_ENTRIES];
 
 /* What TTBR1 maps at an address. entry is 0 if nothing is mapped there. */
 struct leaf {
@@ -127,11 +128,49 @@ static void boot_map_is_retired(struct ktest *t)
 }
 KTEST_CASE(boot_map_is_retired);
 
+/* What a table maps: valid entries, and the last one of them */
+static int count_entries(const pte_t *table, pte_t *last)
+{
+    int n = 0;
+
+    for (int i = 0; i < TABLE_ENTRIES; i++) {
+        if ((table[i] & PTE_VALID) != 0) {
+            *last = table[i];
+            n++;
+        }
+    }
+
+    return n;
+}
+
+/* The boot map holds the pages of the image, up to the first 2 MB. */
+static void boot_map_is_image(struct ktest *t)
+{
+    uint64 pages = ((uintptr)end - IMAGE_BASE) / PGSIZE;
+    const pte_t *table = idmap_l0;
+    pte_t entry = 0;
+
+    if (pages > TABLE_ENTRIES) {
+        pages = TABLE_ENTRIES;
+    }
+
+    for (int level = 0; level < 3; level++) {
+        KTEST_ASSERT_EQ(t, count_entries(table, &entry), 1);
+        KTEST_ASSERT(t, (entry & PTE_TABLE) != 0);
+        table = (const pte_t *)PA_TO_KVA(PTE_ADDR(entry));
+    }
+
+    KTEST_EXPECT_EQ(t, (uint64)count_entries(table, &entry), pages);
+    KTEST_EXPECT_EQ(t, PTE_ADDR(table[0]), image_phys);
+    KTEST_EXPECT_EQ(t, PTE_ADDR(entry), image_phys + (pages - 1) * PGSIZE);
+}
+KTEST_CASE(boot_map_is_image);
+
 static void image_load_address(struct ktest *t)
 {
-    uint64 par = translate((uintptr)_head);
+    uint64 par = translate((uintptr)stext);
 
-    KTEST_EXPECT_EQ(t, (uintptr)_head, IMAGE_BASE);
+    KTEST_EXPECT_EQ(t, (uintptr)stext, IMAGE_BASE);
     KTEST_EXPECT_EQ(t, image_phys & (BLOCK_SIZE_2M - 1), 0UL);
     KTEST_EXPECT_EQ(t, par & PAR_F, 0UL);
     KTEST_EXPECT_EQ(t, PAR_PA(par), image_phys);
@@ -217,32 +256,66 @@ static void physmem_alloc_excluded(struct ktest *t)
 }
 KTEST_CASE(physmem_alloc_excluded);
 
-static bool in_ram(uintptr pa, uint64 size)
+static uint64 shared_bytes(const struct region *a, const struct region *b)
 {
-    struct region bank;
+    uint64 start = (a->addr > b->addr) ? a->addr : b->addr;
+    uint64 stop = (a->addr + a->size < b->addr + b->size) ? a->addr + a->size
+                                                          : b->addr + b->size;
+
+    return (start < stop) ? stop - start : 0;
+}
+
+/* Bytes of a range that are RAM, without the no-map regions */
+static uint64 mappable(const struct region *range)
+{
+    struct region bank, nomap, part;
+    uint64 size = 0;
 
     for (int i = 0; physmem_bank(i, &bank); i++) {
-        if (pa >= bank.addr && pa + size <= bank.addr + bank.size) {
-            return true;
+        part.size = shared_bytes(range, &bank);
+        part.addr = (range->addr > bank.addr) ? range->addr : bank.addr;
+        size += part.size;
+
+        for (int j = 0; physmem_nomap(j, &nomap); j++) {
+            size -= shared_bytes(&part, &nomap);
         }
     }
 
-    return false;
+    return size;
 }
+
+static void nomap_unused(struct ktest *t)
+{
+    struct region r;
+    uint64 pa;
+    int free = 0, mapped = 0;
+
+    if (!physmem_nomap(0, &r)) {
+        KTEST_SKIP(t, "needs a no-map region, see RESERVE");
+    }
+
+    for (int i = 0; physmem_nomap(i, &r); i++) {
+        for (pa = r.addr; pa < r.addr + r.size; pa += PGSIZE) {
+            free += physmem_seg(pa) != NULL;
+            mapped += (translate(PA_TO_KVA(pa)) & PAR_F) == 0;
+        }
+    }
+
+    KTEST_EXPECT_EQ(t, free, 0);
+    KTEST_EXPECT_EQ(t, mapped, 0);
+}
+KTEST_CASE(nomap_unused);
 
 static void dmap_matches_ram(struct ktest *t)
 {
     const pte_t bits = PTE_ATTRINDX(7) | PTE_PXN | PTE_UXN;
     const pte_t want = PTE_ATTRINDX(MT_NORMAL) | PTE_PXN | PTE_UXN;
-    struct region bank;
+    const struct region all = {0, DMAP_SIZE};
+    struct region range;
     struct leaf l;
-    uint64 ram = 0, mapped = 0;
-    uintptr va, pa;
+    uint64 mapped = 0;
+    uintptr va;
     int wrong = 0;
-
-    for (int i = 0; physmem_bank(i, &bank); i++) {
-        ram += bank.size;
-    }
 
     for (va = KERN_BASE; va < KERN_BASE + DMAP_SIZE; va = l.va + l.size) {
         l = kernel_leaf(va);
@@ -250,15 +323,16 @@ static void dmap_matches_ram(struct ktest *t)
             continue;
         }
 
-        pa = l.va - KERN_BASE;
+        range.addr = l.va - KERN_BASE;
+        range.size = l.size;
         mapped += l.size;
-        wrong += PTE_ADDR(l.entry) != pa
-            || !in_ram(pa, l.size)
+        wrong += PTE_ADDR(l.entry) != range.addr
+            || mappable(&range) != l.size
             || (l.entry & bits) != want;
     }
 
     KTEST_EXPECT_EQ(t, wrong, 0);
-    KTEST_EXPECT_EQ(t, mapped, ram);
+    KTEST_EXPECT_EQ(t, mapped, mappable(&all));
 }
 KTEST_CASE(dmap_matches_ram);
 

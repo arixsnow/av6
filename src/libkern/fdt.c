@@ -54,6 +54,12 @@ struct fdt_tag {
     uint32 len;
 };
 
+/* The node a walk was at after 1, 2, 4, 8... steps, whichever came last */
+struct fdt_trail {
+    const uint32 *mark;
+    uint32 steps;
+};
+
 struct fdt_imap {
     const uint32 *map;
     const uint32 *mask;
@@ -193,10 +199,24 @@ uint32 fdt_totalsize(const void *blob)
     return size;
 }
 
+/* An entry is an address and a size, two cells each. 0, 0 ends the list. */
+static uint32 fdt_count_reserves(const uint32 *entry, const uint32 *limit)
+{
+    uint32 n;
+
+    for (n = 0; limit - entry >= 4; n++, entry += 4) {
+        if (fdt64(entry) == 0 && fdt64(entry + 2) == 0) {
+            return n;
+        }
+    }
+
+    panic("fdt: memory reservation block has no end");
+}
+
 void fdt_open(struct fdt *fdt, const void *blob)
 {
     const struct fdt_header *header;
-    uint32 totalsize, version, off_struct, off_strings;
+    uint32 totalsize, version, off_struct, off_strings, off_reserves;
     uint32 size_struct, size_strings;
 
     header = blob;
@@ -216,13 +236,15 @@ void fdt_open(struct fdt *fdt, const void *blob)
 
     off_struct = fdt32(header->off_dt_struct);
     off_strings = fdt32(header->off_dt_strings);
+    off_reserves = fdt32(header->off_mem_rsvmap);
     size_strings = fdt32(header->size_dt_strings);
     size_struct = fdt32(header->size_dt_struct);
 
     if (off_struct > totalsize
         || size_struct > totalsize - off_struct
         || off_strings > totalsize
-        || size_strings > totalsize - off_strings) {
+        || size_strings > totalsize - off_strings
+        || off_reserves > totalsize) {
         panic("fdt: block outside the %u-byte blob", totalsize);
     }
 
@@ -230,16 +252,35 @@ void fdt_open(struct fdt *fdt, const void *blob)
         panic("fdt: misaligned structure block");
     }
 
+    if (off_reserves % 8 != 0) {
+        panic("fdt: misaligned memory reservation block");
+    }
+
     fdt->struct_start = (const uint32 *)((const char *)blob + off_struct);
     fdt->struct_end = (const uint32 *)((const char *)blob + off_struct
         + size_struct);
     fdt->strings = (const char *)blob + off_strings;
     fdt->strings_end = fdt->strings + size_strings;
+    fdt->reserves = (const uint32 *)((const char *)blob + off_reserves);
+    fdt->nreserves = fdt_count_reserves(fdt->reserves,
+        (const uint32 *)blob + totalsize / 4);
 
     /* With this, no property name can run past the block. */
     if (size_strings != 0 && fdt->strings_end[-1] != '\0') {
         panic("fdt: strings block does not end with a NUL");
     }
+}
+
+int fdt_memreserve(const struct fdt *fdt, uint32 i, uint64 *addr, uint64 *size)
+{
+    if (i >= fdt->nreserves) {
+        return 0;
+    }
+
+    *addr = fdt64(fdt->reserves + (uint64)i * 4);
+    *size = fdt64(fdt->reserves + (uint64)i * 4 + 2);
+
+    return 1;
 }
 
 int fdt_first_node(const struct fdt *fdt, struct fdt_node *node)
@@ -538,6 +579,25 @@ static int fdt_range_up(const struct fdt *fdt, const struct fdt_node *bus,
     return 0;
 }
 
+int fdt_reg_count(const struct fdt *fdt, const struct fdt_node *node)
+{
+    struct fdt_node bus;
+    uint32 len, one;
+    int na, ns;
+
+    if (fdt_getprop(fdt, node, "reg", &len) == NULL) {
+        return 0;
+    }
+
+    if (!fdt_parent(fdt, node, &bus) || !fdt_bus_cells(fdt, &bus, &na, &ns)) {
+        return -1;
+    }
+
+    one = (uint32)(na + ns) * 4;
+
+    return (len % one == 0) ? (int)(len / one) : -1;
+}
+
 int fdt_translate_reg(const struct fdt *fdt, const struct fdt_node *node,
     uint32 index, uint64 *addrp, uint64 *sizep)
 {
@@ -718,22 +778,34 @@ int fdt_find_path(const struct fdt *fdt, const char *path, uint32 len,
     return fdt_walk_path(fdt, node, path, end);
 }
 
-/* A node takes at least three words: BEGIN_NODE, its name, END_NODE. */
-static uint32 fdt_max_nodes(const struct fdt *fdt)
+/*
+ * Call for each node of a walk through the interrupt tree. Returns 1 if the
+ * tree is damaged and the walk goes round in a loop.
+ */
+static int fdt_walk_loops(struct fdt_trail *trail, const struct fdt_node *node)
 {
-    return (uint32)(fdt->struct_end - fdt->struct_start) / 3;
+    if (node->props == trail->mark) {
+        return 1;
+    }
+
+    trail->steps++;
+    if ((trail->steps & (trail->steps - 1)) == 0) {
+        trail->mark = node->props;
+    }
+
+    return 0;
 }
 
 static int fdt_irq_parent(const struct fdt *fdt, const struct fdt_node *node,
     struct fdt_node *parent)
 {
+    struct fdt_trail trail = {NULL, 0};
     struct fdt_node cur, next;
-    uint32 hop, max, ph, v;
+    uint32 ph, v;
 
     cur = *node;
-    max = fdt_max_nodes(fdt);
 
-    for (hop = 0; hop < max; hop++) {
+    while (!fdt_walk_loops(&trail, &cur)) {
         if (fdt_prop_u32(fdt, &cur, "interrupt-parent", &ph)) {
             if (!fdt_node_by_phandle(fdt, ph, &next)) {
                 return 0;
@@ -973,13 +1045,12 @@ static int fdt_irq_map(const struct fdt *fdt, const struct fdt_node *nexus,
 static int fdt_irq_walk(const struct fdt *fdt, struct fdt_node cur,
     uint32 *addr, uint32 naddr, struct fdt_irq *irq)
 {
+    struct fdt_trail trail = {NULL, 0};
     struct fdt_node next;
-    uint32 hop, max, v;
+    uint32 v;
     int r;
 
-    max = fdt_max_nodes(fdt);
-
-    for (hop = 0; hop < max; hop++) {
+    while (!fdt_walk_loops(&trail, &cur)) {
         if (fdt_hasprop(fdt, &cur, "interrupt-map")) {
             r = fdt_irq_map(fdt, &cur, addr, &naddr, irq, &next);
 

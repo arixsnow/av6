@@ -73,7 +73,7 @@ _start:
 1:  mrs     x1, sctlr_el2
 2:  tbnz    x1, #0, entry_mmu_on
 
-    adrp    x20, _head
+    adrp    x20, stext
     tst     x20, #0x1fffff
     b.ne    entry_misaligned
 
@@ -174,8 +174,8 @@ boot_tables_build:
     str     x2, [x0, x1, lsl #3]
     ubfx    x1, x20, #21, #9
     adrp    x0, idmap_l2
-    ldr     x2, =PTE_IDMAP_BLOCK
-    orr     x2, x2, x20
+    adrp    x2, l3_image
+    orr     x2, x2, #PTE_TYPE_TABLE
     str     x2, [x0, x1, lsl #3]
 
     dsb     sy
@@ -491,8 +491,8 @@ boot_high:
     isb
 
     msr     tpidr_el1, xzr
-    adrp    x0, _stack_base
-    add     x0, x0, :lo12:_stack_base
+    adrp    x0, __stack_start
+    add     x0, x0, :lo12:__stack_start
     add     sp, x0, #0x8000
 
     adrp    x1, __bss_start
@@ -518,8 +518,8 @@ mp_high:
     isb
 
     msr     tpidr_el1, x19
-    adrp    x0, _stack_base
-    add     x0, x0, :lo12:_stack_base
+    adrp    x0, __stack_start
+    add     x0, x0, :lo12:__stack_start
     add     x1, x19, #1
     lsl     x1, x1, #15
     add     sp, x0, x1
@@ -532,6 +532,7 @@ mp_high:
 .global kernel_l0
 .global l1_high
 .global l3_image
+.global idmap_l0
 kernel_l0:
     .skip   4096
 l1_high:
