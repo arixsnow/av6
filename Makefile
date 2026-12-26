@@ -182,7 +182,7 @@ run: build
 		-cpu neoverse-n2 -smp $(CPUS) -m $(MEM)G \
 		-nographic -kernel $(BINNAME)
 
-# Boot a KTEST=1 kernel and let the host judge the KTRF it printed.
+# Boot a test kernel (KTEST=1) in QEMU and judge its output.
 check:
 	$(Q)$(MAKE) KTEST=1 --no-print-directory check-run
 
@@ -195,11 +195,11 @@ check-run: build
 		$(if $(WITHOUT),--without $(WITHOUT)) \
 		$(BINNAME) $(CPUS) $(MEM)
 
-# Fail on source layout the style rules reject.
+# Check all files against the style rules.
 check-style:
 	$(Q)tools/check_style.sh
 
-# Fail on any clang-tidy finding in the normal or KTEST sources.
+# Check the scripts with shellcheck and the sources with clang-tidy.
 tidy:
 	$(Q)$(MAKE) KTEST= NODEBUG= --no-print-directory tidy-db
 	$(Q)$(MAKE) KTEST=1 NODEBUG= --no-print-directory tidy-db

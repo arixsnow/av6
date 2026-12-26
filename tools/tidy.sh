@@ -1,42 +1,47 @@
-#!/usr/bin/env bash
+#!/bin/sh
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Copyright (c) 2026, Arka Mondal. All rights reserved.
 # Use of this source code is governed by a BSD-style license that
 # can be found in the LICENSE file.
 #
-# tidy.sh - run clang-tidy over the sources of one or more builds
+# tidy.sh - check the scripts with shellcheck and the sources with clang-tidy
 #
-# A finding in a header repeats for every file that includes it, so each
-# finding prints once, sorted by file and line.
+# clang-tidy reports a problem in a header once for each file that includes the
+# header. This script prints it once.
 #
 # Usage:
 #
 #   tools/tidy.sh <build dir>...
 #   make tidy
 #
-# Exit: 0 no findings
-#       1 a finding, or clang-tidy could not run
+# Exit: 0 no problem found
+#       1 a problem found, or a tool is missing
 
 set -u
 
 CLANG_TIDY=${CLANG_TIDY:-clang-tidy}
 RUN_CLANG_TIDY=${RUN_CLANG_TIDY:-run-clang-tidy}
-CLANG_TIDY_MAJOR=23
+SHELLCHECK=${SHELLCHECK:-shellcheck}
+clang_tidy_major=23
+nl='
+'
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
 major=$("$CLANG_TIDY" --version 2>/dev/null |
     sed -n 's/.*version \([0-9][0-9]*\)\..*/\1/p')
-if [ "$major" != "$CLANG_TIDY_MAJOR" ]; then
-    echo "tidy: needs clang-tidy $CLANG_TIDY_MAJOR, found ${major:-none}" >&2
+if [ "$major" != "$clang_tidy_major" ]; then
+    echo "tidy: needs clang-tidy $clang_tidy_major, found ${major:-none}" >&2
     exit 1
 fi
 
-if ! command -v "$RUN_CLANG_TIDY" >/dev/null; then
-    echo "tidy: $RUN_CLANG_TIDY not found" >&2
-    exit 1
-fi
+for tool in "$RUN_CLANG_TIDY" "$SHELLCHECK"; do
+    if ! command -v "$tool" >/dev/null; then
+        echo "tidy: $tool not found" >&2
+        exit 1
+    fi
+done
 
 if [ $# -eq 0 ]; then
     echo "usage: tools/tidy.sh <build dir>..." >&2
@@ -44,7 +49,9 @@ if [ $# -eq 0 ]; then
 fi
 
 status=0
-raw=
+raw=''
+
+"$SHELLCHECK" --format=gcc tools/*.sh || status=1
 
 for dir in "$@"; do
     if [ ! -f "$dir/compile_commands.json" ]; then
@@ -54,7 +61,7 @@ for dir in "$@"; do
     fi
     out=$("$RUN_CLANG_TIDY" -quiet -clang-tidy-binary "$CLANG_TIDY" \
         -p "$dir" 2>&1) || status=1
-    raw+=$out$'\n'
+    raw=$raw$out$nl
 done
 
 findings=$(printf '%s' "$raw" | awk '
