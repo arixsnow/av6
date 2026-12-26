@@ -38,6 +38,7 @@
 function fail(what) { problem[++nproblems] = what }
 
 # The last messages often tell why the tests did not run.
+# Here and below, parameters after two spaces are local variables.
 function unfair(what,  i) {
     for (i = nmessages > 5 ? nmessages - 4 : 1; i <= nmessages; i++)
         print message[i]

@@ -7,7 +7,8 @@
 #
 # check_style.sh - check the files of the project against the style rules
 #
-# clang-format checks the layout of C code, check_style.awk checks the rest.
+# clang-format checks the layout of C code, check_make.awk the language of the
+# make files, and check_style.awk the rest.
 #
 # Usage:
 #
@@ -37,5 +38,6 @@ files() { git ls-files -z -c -o --exclude-standard -- "$@"; }
 
 status=0
 files '*.c' '*.h' | xargs -0 "$CLANG_FORMAT" --dry-run --Werror || status=1
+files '*Makefile' '*.mk' | xargs -0 awk -f tools/check_make.awk || status=1
 files | LC_ALL=C xargs -0 awk -f tools/check_style.awk || status=1
 exit $status

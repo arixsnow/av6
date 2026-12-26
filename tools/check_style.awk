@@ -60,6 +60,14 @@ function ends_in_string() {
         match($0, /"([^"\\]|\\.)*" *(,|\)?;)? *$/) && RSTART <= 80
 }
 
+# The width of a line, with a tab stop every 8 columns. i is a local variable.
+function columns(s,  i) {
+    while ((i = index(s, "\t")) > 0)
+        s = substr(s, 1, i - 1) substr("        ", (i - 1) % 8 + 1) \
+            substr(s, i + 1)
+    return length(s)
+}
+
 BEGIN {
     spdx = "SPDX-License-Identifier: BSD-3-Clause"
     want["block"] = license("/* " spdx " */\n/*", " * ") " */\n"
@@ -84,6 +92,12 @@ left > 0 && !(FNR == 1 && /^#!/) { top = top $0 "\n"; left-- }
 /\t/ && !makefile { complain("tab outside a make file") }
 makefile && /^ +[^ ]/ { complain("make file line indented with spaces") }
 
+# The sources that a make file lists
+makefile && !/^#/ {
+    for (i = 1; i <= NF; i++)
+        listed["src/" $i] = 1
+}
+
 indent4 {
     comment = incomment || /^ *\/\*/
     incomment = comment && !/\*\//
@@ -94,8 +108,8 @@ indent4 {
 # A line has at most 80 columns. One exception: a string at the end of a C or
 # assembly line may go past column 80, because grep cannot find a message that
 # is split over two lines.
-length($0) > 80 && header != "" && !makefile && !ends_in_string() {
-    complain(length($0) " columns")
+columns($0) > 80 && header != "" && !ends_in_string() {
+    complain(columns($0) " columns" (/\t/ ? ", a tab counts as 8" : ""))
 }
 
 # The rules above cannot see whether the last line ends with a newline. With
@@ -113,6 +127,8 @@ END {
             report(ARGV[i], 1, "empty file")
         else if (text !~ /\n$/)
             report(ARGV[i], lines[ARGV[i]], "no newline at end of file")
+        if (ARGV[i] ~ /^src\/.*\.[cs]$/ && !(ARGV[i] in listed))
+            report(ARGV[i], 1, "no make file lists it, so it is not built")
     }
     exit bad
 }

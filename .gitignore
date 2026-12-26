@@ -4,6 +4,10 @@
 # clangd index
 /.cache/
 
+# Editor swap and backup files
+.*.sw?
+*~
+
 # Reference source trees
 /*codebase
 

@@ -4,60 +4,54 @@
 # Use of this source code is governed by a BSD-style license that
 # can be found in the LICENSE file.
 
-# src/user/user.mk - AV6 userland build, included by the project-root Makefile
+# user.mk - the user programs, included by the project-root Makefile
 #
-# Output : $(BUILDDIR)/user/blobs.o - every program's ELF embedded via .incbin, exporting
-# <name>_elf_start / <name>_elf_end, which the kernel references in exec.c.
-# Syscall numbers come from include/sys/syscall.h via the generated syscall_nr.s.
+# Output: $(B)/user/blobs.o, which holds every program's ELF file. exec.c finds
+# it with the symbols <name>_elf_start and <name>_elf_end.
 #
-# Adding a program: drop src/user/<name>.s in and add <name> to PROGS.
+# Adding a program: put <name>.s in src/user and add it to PROGS.
 
-# -nostdlib : crt0/libc ; -ffreestanding : not hosted ; -static : no dynamic linker
-UASFLAGS := -nostdlib -ffreestanding -static -c
-ULDFLAGS := -static -nostdlib
+PROGS = user/init.s user/argvtest.s user/faulttest.s
 
-# The only line to edit when adding a program
-PROGS := init argvtest faulttest
+SYSCALL_NR_S = $(B)/user/syscall_nr.s
+USER_OBJS = $(PROGS:%.s=$(B)/%.o)
+USER_ELFS = $(PROGS:%.s=$(B)/%.elf)
+USER_BLOB = $(B)/user/blobs.o
+USER_FILES = $(SYSCALL_NR_S) $(USER_OBJS) $(USER_ELFS) $(B)/user/blobs.s \
+	$(USER_BLOB)
 
-USER_BUILD := $(BUILDDIR)/user
-USER_SYSCALL_NR := $(USER_BUILD)/syscall_nr.s
-UOBJS := $(PROGS:%=$(USER_BUILD)/%.o)
-UELFS := $(PROGS:%=$(USER_BUILD)/%.elf)
-USER_BLOBS_S := $(USER_BUILD)/blobs.s
-USER_BLOB := $(USER_BUILD)/blobs.o
+$(SYSCALL_NR_S): src/include/sys/syscall.h $(CONFIG_H)
+	@mkdir -p $(@D)
+	@echo '  GEN       $@'
+	@echo '/* Generated from sys/syscall.h -- do not edit. */' > $@
+	sed -n 's/^#define \(SYS_[a-z0-9_]*\)  *\([0-9]\)/.equ \1, \2/p' \
+	    src/include/sys/syscall.h >> $@
+	@test -z '$(KTEST)' && k=0 || k=1; echo ".equ AV6_KTEST, $$k" >> $@
 
-$(USER_SYSCALL_NR) : $(INCLDIR)/sys/syscall.h $(USERDIR)/user.mk
-	@mkdir -p $(USER_BUILD)
-	$(E) '  GEN       $@'
-	@echo '/* generated from syscall.h - do not edit */' > $@
-	@sed -n 's/^#define[[:space:]]\{1,\}\(SYS_[A-Za-z0-9_]*\)[[:space:]]\{1,\}\([0-9]\{1,\}\).*/.equ \1, \2/p' $< >> $@
-	@echo '.equ AV6_KTEST, $(if $(KTEST),1,0)' >> $@
+$(USER_OBJS): $(SYSCALL_NR_S)
+	@echo '  AS        $@'
+	@echo '$@: $(@:$(B)/%.o=src/%.s)' > $(@:.o=.d)
+	$(CC) -I $(B)/user -o $@ -c $(@:$(B)/%.o=src/%.s)
 
-$(UOBJS) : $(USER_BUILD)/%.o : $(USERDIR)/%.s $(USER_SYSCALL_NR)
-	@mkdir -p $(USER_BUILD)
-	$(E) '  AS        $@'
-	$(Q)$(CC) $(UASFLAGS) -I $(USER_BUILD) $< -o $@
+$(USER_ELFS): $(USER_OBJS) src/user/init.lds
+	@echo '  LD        $@'
+	$(LD) -T src/user/init.lds -o $@ $(@:.elf=.o)
 
-$(UELFS) : $(USER_BUILD)/%.elf : $(USER_BUILD)/%.o $(USERDIR)/init.lds
-	$(E) '  LD        $@'
-	$(Q)$(LD) $(ULDFLAGS) -T $(USERDIR)/init.lds -o $@ $<
+$(B)/user/blobs.s: src/user/user.mk $(CONFIG_H)
+	@mkdir -p $(@D)
+	@echo '  GEN       $@'
+	@{  echo '/* Generated from PROGS -- do not edit. */'; \
+	    echo '.section .rodata'; \
+	    for p in $(PROGS); do \
+	        p=$$(basename $$p .s); \
+	        echo '.balign 8'; \
+	        echo ".global $${p}_elf_start, $${p}_elf_end"; \
+	        echo "$${p}_elf_start:"; \
+	        echo "    .incbin \"$$p.elf\""; \
+	        echo "$${p}_elf_end:"; \
+	    done; \
+	} > $@
 
-# Generate the embed stub form PROGS. .incbin reads the ELFs at assemble
-# time, so blobs.o depends on every .elf
-$(USER_BLOBS_S) : $(USERDIR)/user.mk
-	@mkdir -p $(USER_BUILD)
-	$(E) '  GEN       $@'
-	@echo '/* generated form PROGS - do not edit */' > $@
-	@echo '.section .rodata' >> $@
-	@for p in $(PROGS); do \
-	    echo ".balign 8" >> $@;	\
-		echo ".global $${p}_elf_start, $${p}_elf_end" >> $@; \
-		echo "$${p}_elf_start:" >> $@; \
-		echo "		.incbin \"$${p}.elf\"" >> $@; \
-		echo "$${p}_elf_end:" >> $@;  \
-	done
-
-# -I $(USER_BUILD) SO .incbin "<name>.elf" finds the linked ELFs
-$(USER_BLOB) : $(USER_BLOBS_S) $(UELFS)
-	$(E) '  AS        $@'
-	$(Q)$(CC) $(UASFLAGS) -I $(USER_BUILD) $(USER_BLOBS_S) -o $@
+$(USER_BLOB): $(B)/user/blobs.s $(USER_ELFS)
+	@echo '  AS        $@'
+	$(CC) -I $(B)/user -o $@ -c $(B)/user/blobs.s
