@@ -73,7 +73,7 @@ static void panic_el2_trap(struct ktest *t)
 {
     ktest_expect_output(t, "unexpected trap to EL2");
 
-    asm volatile("hvc #0x7f" ::: "memory");
+    __asm__ volatile("hvc #0x7f" ::: "memory");
 }
 KTEST_SCENARIO(panic_el2_trap);
 

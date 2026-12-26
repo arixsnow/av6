@@ -87,8 +87,8 @@ void ktest_run_all(void);
 
 #define KTEST_BASE_CMP(t, a, op, b, abort)                                  \
     do {                                                                    \
-        typeof(a) _a = (a);                                                 \
-        typeof(b) _b = (b);                                                 \
+        __typeof__(a) _a = (a);                                             \
+        __typeof__(b) _b = (b);                                             \
         KTEST_BASE_CHECK((t), _a op _b, abort, "%s %s %s, got %ld and %ld", \
             #a, #op, #b, (int64)_a, (int64)_b);                             \
     } while (false)

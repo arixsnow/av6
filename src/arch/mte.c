@@ -14,6 +14,7 @@
 
 #include <arch/mte.h>
 #include <arch/arm64.h>
+#include <arch/sysreg.h>
 #include <sys/kio.h>
 #include <sys/types.h>
 
@@ -28,31 +29,28 @@
  */
 void mte_init(void)
 {
-    uint64 sctlr, mpidr, seed;
+    uint64 sctlr, seed;
 
     if (!has_mte2()) {
         panic("mte_init: CPU does not implement FEAT_MTE2");
     }
 
-    asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
-
+    sctlr = read_sctlr_el1();
     sctlr &= ~SCTLR_EL1_TCF0_MASK;
     sctlr |= SCTLR_EL1_TCF0_SYNC;
     sctlr &= ~SCTLR_EL1_TCF_MASK;
     sctlr |= SCTLR_EL1_ATA;
     sctlr |= SCTLR_EL1_ATA0;
 
-    asm volatile("msr sctlr_el1, %0" : : "r"(sctlr));
+    __asm__ volatile("msr sctlr_el1, %0" : : "r"(sctlr));
     isb();
 
-    asm volatile("msr gcr_el1, %0" : : "r"((uint64)GCR_EL1_EXCLUDE_0_F));
-
-    asm volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    __asm__ volatile("msr gcr_el1, %0" : : "r"((uint64)GCR_EL1_EXCLUDE_0_F));
 
     /* SEED[23:8] non-zero. The low Aff0 byte gives per-CPU divergence */
-    seed = (((mpidr & MPIDR_AFF0_MASK) + 1) & RGSR_EL1_SEED_MASK)
+    seed = (((read_mpidr() & MPIDR_AFF0_MASK) + 1) & RGSR_EL1_SEED_MASK)
         << RGSR_EL1_SEED_SHIFT;
     seed |= 0x1; /* TAG[3:0] non-zero starting tag */
-    asm volatile("msr rgsr_el1, %0" : : "r"(seed));
+    __asm__ volatile("msr rgsr_el1, %0" : : "r"(seed));
     isb();
 }

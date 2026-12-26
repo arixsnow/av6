@@ -41,8 +41,8 @@ void printk(const char *format, ...) __printflike(1, 2);
 
 void vprintk(int level, const char *format, va_list arglist) __printflike(2, 0);
 
-void panic(const char *format, ...) __noreturn __printflike(1, 2);
-void panic_stop_self(void) __noreturn;
+_Noreturn void panic(const char *format, ...) __printflike(1, 2);
+_Noreturn void panic_stop_self(void);
 int panic_in_progress(void);
 
 /*

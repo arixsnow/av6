@@ -20,6 +20,9 @@
 #include <vm/kalloc.h>
 #include <vm/physmem.h>
 
+SYSREG_READER(par_el1)
+SYSREG_READER(ttbr1_el1)
+
 #define PAR_F         0x1UL /* the address did not translate */
 #define PAR_PA(par)   ((par) & 0x0000FFFFFFFFF000UL)
 #define PAR_ATTR(par) ((par) >> 56)
@@ -53,18 +56,18 @@ static pte_t leaf_entry(const pte_t *table, uintptr va)
 
 static uint64 translate(uintptr va)
 {
-    asm volatile("at s1e1r, %0" : : "r"(va));
+    __asm__ volatile("at s1e1r, %0" : : "r"(va));
     isb();
 
-    return read_sysreg(par_el1);
+    return read_par_el1();
 }
 
 static uint64 translate_write(uintptr va)
 {
-    asm volatile("at s1e1w, %0" : : "r"(va));
+    __asm__ volatile("at s1e1w, %0" : : "r"(va));
     isb();
 
-    return read_sysreg(par_el1);
+    return read_par_el1();
 }
 
 static struct leaf kernel_leaf(uintptr va)
@@ -75,7 +78,7 @@ static struct leaf kernel_leaf(uintptr va)
     uintptr pa;
     pte_t e;
 
-    pa = PTE_ADDR(read_sysreg(ttbr1_el1));
+    pa = PTE_ADDR(read_ttbr1_el1());
 
     for (int i = 0; i < 4; i++) {
         table = (const pte_t *)PA_TO_KVA(pa);

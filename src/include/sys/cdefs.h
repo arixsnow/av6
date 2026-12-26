@@ -12,8 +12,7 @@
 #ifndef _AV6_CDEFS_H_
 #define _AV6_CDEFS_H_
 
-#define __unused   __attribute__((__unused__))
-#define __noreturn __attribute__((__noreturn__))
+#define __unused __attribute__((__unused__))
 #define __printflike(fmtarg, firstvararg) \
     __attribute__((__format__(__printf__, fmtarg, firstvararg)))
 
@@ -23,16 +22,6 @@
 
 #define offsetof(type, member) __builtin_offsetof(type, member)
 
-/*
- * NELEM(a) : number of elements in the array 'a'.
- *
- * __must_be_array(a) is a compile-time guard, 0 for a real
- * array, a build error for a pointer.
- */
-#define __must_be_array(a)                                                   \
-    (sizeof(struct {                                                         \
-        int : (-!!__builtin_types_compatible_p(typeof(a), typeof(&(a)[0]))); \
-    }))
-#define NELEM(a) (sizeof(a) / sizeof((a)[0]) + __must_be_array(a))
+#define NELEM(a)               (sizeof(a) / sizeof((a)[0]))
 
 #endif /* _AV6_CDEFS_H_ */

@@ -39,12 +39,12 @@
 
 static inline void irq_disable(void)
 {
-    asm volatile("msr daifset, #3" ::: "memory");
+    __asm__ volatile("msr daifset, #3" ::: "memory");
 }
 
 static inline void irq_enable(void)
 {
-    asm volatile("msr daifclr, #3" ::: "memory");
+    __asm__ volatile("msr daifclr, #3" ::: "memory");
 }
 
 /*
@@ -54,7 +54,7 @@ static inline void irq_enable(void)
  */
 static inline void daif_procctx(void)
 {
-    asm volatile("msr daifclr, #4" ::: "memory");
+    __asm__ volatile("msr daifclr, #4" ::: "memory");
 }
 
 /*
@@ -81,9 +81,9 @@ static inline uint atomic_swap(volatile uint *addr, uint newval)
 {
     uint oldval, status;
 
-    asm volatile("1: ldaxr   %w0, %2         \n"
-                 "   stlxr   %w1, %w3, %2    \n"
-                 "   cbnz    %w1, 1b         \n"
+    __asm__ volatile("1: ldaxr   %w0, %2         \n"
+                     "   stlxr   %w1, %w3, %2    \n"
+                     "   cbnz    %w1, 1b         \n"
         : "=&r"(oldval), "=&r"(status), "+Q"(*addr)
         : "r"(newval)
         : "memory");
@@ -118,9 +118,9 @@ static inline uint64 atomic64_xchg_relaxed(volatile uint64 *p, uint64 newval)
     uint64 oldval;
     uint status;
 
-    asm volatile("1: ldxr    %0, %2\n"
-                 "   stxr    %w1, %3, %2\n"
-                 "   cbnz    %w1, 1b\n"
+    __asm__ volatile("1: ldxr    %0, %2\n"
+                     "   stxr    %w1, %3, %2\n"
+                     "   cbnz    %w1, 1b\n"
         : "=&r"(oldval), "=&r"(status), "+Q"(*p)
         : "r"(newval)
         : "memory");
@@ -135,12 +135,12 @@ static inline uint64 atomic64_cmpxchg_relaxed(volatile uint64 *p, uint64 expect,
     uint64 oldval;
     uint status;
 
-    asm volatile("1: ldxr    %0, %2\n"
-                 "   cmp     %0, %3\n"
-                 "   b.ne    2f\n"
-                 "   stxr    %w1, %4, %2\n"
-                 "   cbnz    %w1, 1b\n"
-                 "2:\n"
+    __asm__ volatile("1: ldxr    %0, %2\n"
+                     "   cmp     %0, %3\n"
+                     "   b.ne    2f\n"
+                     "   stxr    %w1, %4, %2\n"
+                     "   cbnz    %w1, 1b\n"
+                     "2:\n"
         : "=&r"(oldval), "=&r"(status), "+Q"(*p)
         : "r"(expect), "r"(newval)
         : "memory", "cc");
@@ -164,37 +164,37 @@ static inline uint64 atomic64_cmpxchg_relaxed(volatile uint64 *p, uint64 expect,
 /* Data Memory Barrier: ordering only */
 static inline void dmb(void)
 {
-    asm volatile("dmb sy" ::: "memory");
+    __asm__ volatile("dmb sy" ::: "memory");
 }
 
 /* Data Synchronization Barrier: ordering + completion */
 static inline void dsb(void)
 {
-    asm volatile("dsb sy" ::: "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
 }
 
 /* Prior STORES complete, inner-sharable. Publishes PTEs */
 static inline void dsb_ishst(void)
 {
-    asm volatile("dsb ishst" ::: "memory");
+    __asm__ volatile("dsb ishst" ::: "memory");
 }
 
 /* Prior loads AND stores complete, inner-sharable. */
 static inline void dsb_ish(void)
 {
-    asm volatile("dsb ish" ::: "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
 }
 
 /* Instruction Synchronization Barrier: flush pipeline */
 static inline void isb(void)
 {
-    asm volatile("isb" ::: "memory");
+    __asm__ volatile("isb" ::: "memory");
 }
 
 /* Wait for Interrupt: halt this CPU until an IRQ arrives */
 static inline void wfi(void)
 {
-    asm volatile("wfi" ::: "memory");
+    __asm__ volatile("wfi" ::: "memory");
 }
 
 /*
@@ -215,15 +215,15 @@ static inline void wfi(void)
 static inline void tlbi_vmalle1(void)
 {
     dsb_ishst(); /* publish PTE writes first */
-    asm volatile("tlbi vmalle1" ::: "memory");
-    asm volatile("dsb nsh" ::: "memory"); /* local scope: non-sharable */
+    __asm__ volatile("tlbi vmalle1" ::: "memory");
+    __asm__ volatile("dsb nsh" ::: "memory"); /* local scope: non-sharable */
     isb();
 }
 
 static inline void tlbi_aside1is(uint64 asid)
 {
     dsb_ishst(); /* publish PTE writes first */
-    asm volatile("tlbi aside1is, %0"
+    __asm__ volatile("tlbi aside1is, %0"
         :
         : "r"(asid << TLBI_ASID_SHIFT)
         : "memory");
@@ -240,7 +240,7 @@ static inline void tlbi_vaae1is_range(uint64 va, uint64 npages)
 
     dsb_ishst();
     for (i = 0; i < npages; i++) {
-        asm volatile("tlbi vaae1is, %0" : : "r"(page + i) : "memory");
+        __asm__ volatile("tlbi vaae1is, %0" : : "r"(page + i) : "memory");
     }
     dsb_ish(); /* wait for the broadcast */
     isb();
@@ -249,7 +249,7 @@ static inline void tlbi_vaae1is_range(uint64 va, uint64 npages)
 static inline uint64 read_mpidr(void)
 {
     uint64 val;
-    asm volatile("mrs %0, mpidr_el1" : "=r"(val));
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(val));
     return val & MPIDR_AFF_MASK; /* affinity only, strips RES1/U/MT flags */
 }
 
@@ -257,34 +257,34 @@ static inline uint64 read_mpidr(void)
 static inline uint64 read_cntpct(void)
 {
     uint64 val;
-    asm volatile("isb; mrs %0, cntpct_el0" : "=r"(val) : : "memory");
+    __asm__ volatile("isb; mrs %0, cntpct_el0" : "=r"(val) : : "memory");
     return val;
 }
 
 static inline uint64 read_cntfrq(void)
 {
     uint64 val;
-    asm volatile("mrs %0, cntfrq_el0" : "=r"(val));
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(val));
     return val;
 }
 
 static inline int cpuid(void)
 {
     uint64 val;
-    asm volatile("mrs %0, tpidr_el1" : "=r"(val));
+    __asm__ volatile("mrs %0, tpidr_el1" : "=r"(val));
     return (int)val;
 }
 
 static inline void set_cpuid(uint64 id)
 {
-    asm volatile("msr tpidr_el1, %0" : : "r"(id));
+    __asm__ volatile("msr tpidr_el1, %0" : : "r"(id));
 }
 
 static inline int irq_get(void)
 {
     uint64 daif;
 
-    asm volatile("mrs %0, daif" : "=r"(daif));
+    __asm__ volatile("mrs %0, daif" : "=r"(daif));
     return (daif & DAIF_I) == 0; /* I clear = unmasked = enable */
 }
 
@@ -303,7 +303,7 @@ static inline uint64 cacheline_size(void)
 {
     uint64 ctr, dline, iline;
 
-    asm volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
     dline = 4UL << ((ctr >> CTR_DMINLINE_SHIFT) & CTR_MINLINE_MASK);
     iline = 4UL << ((ctr >> CTR_IMINLINE_SHIFT) & CTR_MINLINE_MASK);
 

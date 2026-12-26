@@ -42,7 +42,7 @@ struct proc;
  */
 static inline int asid_bits(void)
 {
-    uint64 mmfr0 = read_sysreg(id_aa64mmfr0_el1);
+    uint64 mmfr0 = read_id_aa64mmfr0_el1();
 
     return SYS_FIELD(mmfr0, ID_AA64MMFR0_ASIDBITS) == ID_AA64MMFR0_ASIDBITS_16
         ? 16

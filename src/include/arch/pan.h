@@ -45,7 +45,7 @@
  */
 static inline int has_pan(void)
 {
-    return SYS_FIELD(read_sysreg(id_aa64mmfr1_el1), ID_AA64MMFR1_PAN) != 0;
+    return SYS_FIELD(read_id_aa64mmfr1_el1(), ID_AA64MMFR1_PAN) != 0;
 }
 
 /*
@@ -56,7 +56,7 @@ static inline int has_pan(void)
 
 static inline void pan_on(void)
 {
-    asm volatile("msr pan, #1" ::: "memory");
+    __asm__ volatile("msr pan, #1" ::: "memory");
 }
 
 /*
@@ -66,7 +66,7 @@ static inline void pan_on(void)
  */
 static inline void pan_off(void)
 {
-    asm volatile("msr pan, #0" ::: "memory");
+    __asm__ volatile("msr pan, #0" ::: "memory");
 }
 
 #endif /* _AV6_PAN_H_ */

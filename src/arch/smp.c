@@ -36,30 +36,24 @@
 /* Per-CPU state */
 struct cpu cpus[NCPU_MAX];
 
+/* entry.s */
 extern void mpentry(void);
+
+/* smccc.s */
+extern int64 hvc_call(uint64 fn, uint64 arg0, uint64 arg1, uint64 arg2);
+extern int64 smc_call(uint64 fn, uint64 arg0, uint64 arg1, uint64 arg2);
 
 static int64 psci_call(uint64 fn, uint64 arg0, uint64 arg1, uint64 arg2)
 {
-    register uint64 x0 asm("x0") = fn;
-    register uint64 x1 asm("x1") = arg0;
-    register uint64 x2 asm("x2") = arg1;
-    register uint64 x3 asm("x3") = arg2;
-
     if (psci_conduit == PSCI_CONDUIT_SMC) {
-        asm volatile("smc #0"
-            : "+r"(x0)
-            : "r"(x1), "r"(x2), "r"(x3)
-            : "memory");
-    } else if (psci_conduit == PSCI_CONDUIT_HVC) {
-        asm volatile("hvc #0"
-            : "+r"(x0)
-            : "r"(x1), "r"(x2), "r"(x3)
-            : "memory");
-    } else {
-        return PSCI_RET_NOT_SUPPORTED;
+        return smc_call(fn, arg0, arg1, arg2);
     }
 
-    return (int64)x0;
+    if (psci_conduit == PSCI_CONDUIT_HVC) {
+        return hvc_call(fn, arg0, arg1, arg2);
+    }
+
+    return PSCI_RET_NOT_SUPPORTED;
 }
 
 static bool smp_wait_online(int i)

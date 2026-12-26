@@ -32,23 +32,10 @@
 #define KASSERT_UNREACHABLE() \
     panic("unreachable code at %s:%d (%s)", __FILE__, __LINE__, __func__)
 
-#define KWARN(exp)                                                       \
-    ({                                                                   \
-        int _kw = !!(exp);                                               \
-        if (__predict_false(_kw)) {                                      \
-            printk_level(KERN_WARNING, "WARN: %s at %s:%d (%s)\n", #exp, \
-                __FILE__, __LINE__, __func__);                           \
-        }                                                                \
-        _kw;                                                             \
-    })
-
 #else
 
 #define KASSERT(exp, ...)     ((void)0)
 #define KASSERT_UNREACHABLE() __builtin_unreachable()
-
-/* Still evaluates: the caller's error path is not a debug feature. */
-#define KWARN(exp)            (!!(exp))
 
 #endif /* AV6_INVARIANTS */
 

@@ -91,7 +91,7 @@ void release_spinlock_at(struct spinlock *lk, const char *file, int line)
      * Ensures all writes protected by this lock are visible
      * to other cores BEFORE the lock appears free.
      */
-    asm volatile("stlr %w1, %0" : "=Q"(lk->locked) : "r"(0) : "memory");
+    __asm__ volatile("stlr %w1, %0" : "=Q"(lk->locked) : "r"(0) : "memory");
 
     pop_off_at(file, line);
 }

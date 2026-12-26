@@ -23,6 +23,7 @@
 #include <arch/mte.h>
 #include <arch/pan.h>
 #include <arch/platform.h>
+#include <arch/sysreg.h>
 #include <sys/bitstring.h>
 #include <sys/kassert.h>
 #include <sys/kio.h>
@@ -41,7 +42,7 @@ extern pte_t l3_image[];
 /* kernel.ld: the last page of the image window. Only kvminit() uses it. */
 extern pte_t boot_slot_page[TABLE_ENTRIES];
 
-static pte_t l0_reserved[TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
+static _Alignas(PGSIZE) pte_t l0_reserved[TABLE_ENTRIES];
 
 uintptr image_phys;
 
@@ -60,7 +61,7 @@ static uintptr boot_slot_pa;
  */
 static struct spinlock kmap_lock = SPINLOCK_INIT("kmap");
 static uintptr kmap_next = KMAP_BASE;
-static pte_t kmap_early[3][TABLE_ENTRIES] __attribute__((aligned(PGSIZE)));
+static _Alignas(PGSIZE) pte_t kmap_early[3][TABLE_ENTRIES];
 static uint32 kmap_early_used;
 
 /* Index of va's entry in a table of this level */
@@ -254,8 +255,7 @@ static const uint16 parange_bits[] = {32, 36, 40, 42, 44, 48, 52, 56};
 
 static uint64 pa_range(void)
 {
-    uint64 parange = SYS_FIELD(read_sysreg(id_aa64mmfr0_el1),
-        ID_AA64MMFR0_PARANGE);
+    uint64 parange = SYS_FIELD(read_id_aa64mmfr0_el1(), ID_AA64MMFR0_PARANGE);
 
     /* av6 walks 48-bit tables; a wider PARange would change PTE bits [51:48] */
     return (parange > ID_AA64MMFR0_PARANGE_48) ? ID_AA64MMFR0_PARANGE_48
@@ -264,13 +264,13 @@ static uint64 pa_range(void)
 
 static int has_hafdbs(void)
 {
-    return SYS_FIELD(read_sysreg(id_aa64mmfr1_el1), ID_AA64MMFR1_HAFDBS)
+    return SYS_FIELD(read_id_aa64mmfr1_el1(), ID_AA64MMFR1_HAFDBS)
         != ID_AA64MMFR1_HAFDBS_NONE;
 }
 
 static int has_nmi(void)
 {
-    return SYS_FIELD(read_sysreg(id_aa64pfr1_el1), ID_AA64PFR1_NMI)
+    return SYS_FIELD(read_id_aa64pfr1_el1(), ID_AA64PFR1_NMI)
         != ID_AA64PFR1_NMI_NONE;
 }
 
@@ -662,12 +662,12 @@ void icache_sync_page(void *page)
     uint64 step = cacheline_size();
 
     for (a = base; a < base + PGSIZE; a += step) {
-        asm volatile("dc cvau, %0" : : "r"(a) : "memory");
+        __asm__ volatile("dc cvau, %0" : : "r"(a) : "memory");
     }
     dsb_ish();
 
     for (a = base; a < base + PGSIZE; a += step) {
-        asm volatile("ic ivau, %0" : : "r"(a) : "memory");
+        __asm__ volatile("ic ivau, %0" : : "r"(a) : "memory");
     }
     dsb_ish();
     isb();
@@ -961,7 +961,7 @@ static void freewalk_l0(pte_t *l0)
 /* Free the page table with every table and page under it. */
 void uvmfree(pte_t *pagetable)
 {
-    KASSERT(PTE_ADDR(read_sysreg(ttbr0_el1)) != KVA_TO_PA((uintptr)pagetable),
+    KASSERT(PTE_ADDR(read_ttbr0_el1()) != KVA_TO_PA((uintptr)pagetable),
         "uvmfree: %p is still in TTBR0", (void *)pagetable);
 
     freewalk_l0(pagetable);
@@ -983,7 +983,7 @@ static void set_ttbr0(uint16 asid, uintptr pa)
 {
     uint64 ttbr = ((uint64)asid << TTBR_ASID_SHIFT) | pa;
 
-    asm volatile("msr ttbr0_el1, %0" : : "r"(ttbr));
+    __asm__ volatile("msr ttbr0_el1, %0" : : "r"(ttbr));
     isb();
 }
 

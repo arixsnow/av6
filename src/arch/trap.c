@@ -68,7 +68,7 @@
  * before calling handle_stack_overflow(). One page is ample for the report +
  * panic. The symbol is global so vector.s can address it.
  */
-char overflow_stack[NCPU_MAX][OVERFLOW_STACK_SIZE] __attribute__((aligned(16)));
+_Alignas(16) char overflow_stack[NCPU_MAX][OVERFLOW_STACK_SIZE];
 
 /*
  * Handle synchronous exception from EL1 (kernel mode)
@@ -291,11 +291,9 @@ void el2_report(uint64 esr, uint64 elr, uint64 far)
 void handle_stack_overflow(uint64 sp)
 {
     struct proc *p = cpus[cpuid()].proc;
-    uint64 elr, esr, far;
-
-    asm volatile("mrs %0, elr_el1" : "=r"(elr));
-    asm volatile("mrs %0, esr_el1" : "=r"(esr));
-    asm volatile("mrs %0, far_el1" : "=r"(far));
+    uint64 elr = read_elr_el1();
+    uint64 esr = read_esr_el1();
+    uint64 far = read_far_el1();
 
     printk("\n=== KERNEL STACK OVERFLOW ===\n");
     printk("cpu %d, pid %d (%s)\n", cpuid(), p ? p->pid : -1,
@@ -315,7 +313,7 @@ static int serror_is_fatal(uint64 esr)
     uint64 aet;
 
     if ((esr & ESR_IDS) != 0
-        || SYS_FIELD(read_sysreg(id_aa64pfr0_el1), ID_AA64PFR0_RAS)
+        || SYS_FIELD(read_id_aa64pfr0_el1(), ID_AA64PFR0_RAS)
             == ID_AA64PFR0_RAS_NONE) {
         return 1;
     }

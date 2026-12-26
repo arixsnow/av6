@@ -16,19 +16,30 @@
 #include <sys/types.h>
 #include <tests/ktest.h>
 
-#define FMT_EXPECT(t, want, ...)                              \
+/* Without __printflike, for formats that compilers warn about. */
+static int snprintf_unchecked(char *buf, uint64 size, const char *fmt, ...)
+{
+    va_list ap;
+    int len;
+
+    va_start(ap, fmt);
+    len = vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+
+    return len;
+}
+
+#define FMT_BASE(t, want, print, ...)                         \
     do {                                                      \
         char _buf[96];                                        \
-        int _n = snprintf(_buf, sizeof(_buf), __VA_ARGS__);   \
+        int _n = print(_buf, sizeof(_buf), __VA_ARGS__);      \
         KTEST_EXPECT_EQ(t, _n, (int)strlen(want));            \
         KTEST_EXPECT_MEM_EQ(t, _buf, want, strlen(want) + 1); \
     } while (false)
 
-/* Flag pairs C defines but compilers warn about, so they come from here. */
-static const char *const f_left_zero = "%-05d|";
-static const char *const f_plus_space = "%+ d";
-static const char *const f_zero_prec = "%05.3d";
-static const char *const f_zero_prec_x = "%08.3x";
+#define FMT_EXPECT(t, want, ...) FMT_BASE(t, want, snprintf, __VA_ARGS__)
+#define FMT_EXPECT_UNCHECKED(t, want, ...) \
+    FMT_BASE(t, want, snprintf_unchecked, __VA_ARGS__)
 
 static void fmt_signed_conversions(struct ktest *t)
 {
@@ -63,8 +74,7 @@ static void fmt_sign_and_space_flags(struct ktest *t)
     FMT_EXPECT(t, "+0", "%+d", 0);
     FMT_EXPECT(t, " 42", "% d", 42);
     FMT_EXPECT(t, "-42", "% d", -42);
-    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
-    FMT_EXPECT(t, "+42", f_plus_space, 42);
+    FMT_EXPECT_UNCHECKED(t, "+42", "%+ d", 42);
 }
 KTEST_CASE(fmt_sign_and_space_flags);
 
@@ -75,8 +85,7 @@ static void fmt_width_and_alignment(struct ktest *t)
     FMT_EXPECT(t, "00042", "%05d", 42);
     FMT_EXPECT(t, "-0042", "%05d", -42);
     FMT_EXPECT(t, "+0042", "%+05d", 42);
-    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
-    FMT_EXPECT(t, "-42  |", f_left_zero, -42);
+    FMT_EXPECT_UNCHECKED(t, "-42  |", "%-05d|", -42);
     FMT_EXPECT(t, "12345", "%3d", 12345);
     FMT_EXPECT(t, "  -42", "%5d", -42);
 }
@@ -89,8 +98,8 @@ static void fmt_integer_precision(struct ktest *t)
     FMT_EXPECT(t, "", "%.0d", 0);
     FMT_EXPECT(t, "   ", "%3.0d", 0);
     FMT_EXPECT(t, "  007", "%5.3d", 7);
-    FMT_EXPECT(t, "  007", f_zero_prec, 7);
-    FMT_EXPECT(t, "     0ff", f_zero_prec_x, 255U);
+    FMT_EXPECT_UNCHECKED(t, "  007", "%05.3d", 7);
+    FMT_EXPECT_UNCHECKED(t, "     0ff", "%08.3x", 255U);
     FMT_EXPECT(t, "", "%.0x", 0U);
     FMT_EXPECT(t, "12345", "%.2d", 12345);
 }
@@ -197,27 +206,19 @@ KTEST_CASE(fmt_pointer);
 
 static void fmt_null_and_percent_n(struct ktest *t)
 {
-    static const char *const f_n = "a%nb%d";
     const char *null = NULL;
     int count = -7;
 
     FMT_EXPECT(t, "(null)", "%s", null);
-    FMT_EXPECT(t, "ab5", f_n, &count, 5);
+    FMT_EXPECT_UNCHECKED(t, "ab5", "a%nb%d", &count, 5);
     KTEST_EXPECT_EQ(t, count, -7);
 }
 KTEST_CASE(fmt_null_and_percent_n);
 
 static void fmt_unknown_conversion(struct ktest *t)
 {
-    static const char *const f_unknown = "x%yz %d";
-    static const char *const f_wide = "%ls %d";
-    static const char *const f_trailing = "50%";
-
-    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
-    FMT_EXPECT(t, "x%yz %d", f_unknown, 1);
-    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
-    FMT_EXPECT(t, "%ls %d", f_wide, "s", 1);
-    /* NOLINTNEXTLINE(clang-diagnostic-format*) */
-    FMT_EXPECT(t, "50%", f_trailing);
+    FMT_EXPECT_UNCHECKED(t, "x%yz %d", "x%yz %d", 1);
+    FMT_EXPECT_UNCHECKED(t, "%ls %d", "%ls %d", "s", 1);
+    FMT_EXPECT_UNCHECKED(t, "50%", "50%");
 }
 KTEST_CASE(fmt_unknown_conversion);

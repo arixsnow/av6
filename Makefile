@@ -47,7 +47,7 @@ WERROR ?= -Werror
 CONFIG_H := $(BUILDDIR)/include/av6_config.h
 ASSYM_S := $(BUILDDIR)/include/assym.s
 
-CFLAGS := -std=gnu17 -Wall -Wextra $(WERROR) -ffreestanding -nostdinc \
+CFLAGS := -std=c17 -Wpedantic -Wall -Wextra $(WERROR) -ffreestanding -nostdinc \
 			-nostdlib -mgeneral-regs-only -march=armv9-a+memtag \
 			-I $(INCLDIR) -I $(BUILDDIR)/include -include av6_config.h -MMD -MP
 AFLAGS = $(if $(DIRTY),-Wa$(comma)--defsym$(comma)AV6_DIRTY=1)

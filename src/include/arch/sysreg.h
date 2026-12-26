@@ -15,17 +15,25 @@
 
 #include <sys/types.h>
 
-/*
- * read_sysreg(reg) : mrs 'reg' into a uint64 expression. 'reg' is the
- * assembler mnemonic of the system register (e.g. id_aa64mmfr0_el1)
- */
+/* Defines read_<reg>(), which returns the system register reg. */
+#define SYSREG_READER(reg)                             \
+    static inline uint64 read_##reg(void)              \
+    {                                                  \
+        uint64 val;                                    \
+                                                       \
+        __asm__ volatile("mrs %0, " #reg : "=r"(val)); \
+        return val;                                    \
+    }
 
-#define read_sysreg(reg)                             \
-    ({                                               \
-        uint64 __val;                                \
-        asm volatile("mrs %0, " #reg : "=r"(__val)); \
-        __val;                                       \
-    })
+SYSREG_READER(elr_el1)
+SYSREG_READER(esr_el1)
+SYSREG_READER(far_el1)
+SYSREG_READER(id_aa64mmfr0_el1)
+SYSREG_READER(id_aa64mmfr1_el1)
+SYSREG_READER(id_aa64pfr0_el1)
+SYSREG_READER(id_aa64pfr1_el1)
+SYSREG_READER(sctlr_el1)
+SYSREG_READER(ttbr0_el1)
 
 /*
  * SYS_FIELD(value, FIELD) : extract FIELD from 'value' using

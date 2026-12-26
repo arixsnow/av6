@@ -14,11 +14,16 @@
 #include <sys/types.h>
 #include <tests/ktest.h>
 
+SYSREG_READER(cntkctl_el1)
+SYSREG_READER(contextidr_el1)
+SYSREG_READER(cpacr_el1)
+SYSREG_READER(mdscr_el1)
+
 static void el1_state_is_set(struct ktest *t)
 {
-    KTEST_EXPECT_EQ(t, read_sysreg(cpacr_el1), 0UL);
-    KTEST_EXPECT_EQ(t, read_sysreg(cntkctl_el1), 0UL);
-    KTEST_EXPECT_EQ(t, read_sysreg(mdscr_el1), 0UL);
-    KTEST_EXPECT_EQ(t, read_sysreg(contextidr_el1), 0UL);
+    KTEST_EXPECT_EQ(t, read_cpacr_el1(), 0UL);
+    KTEST_EXPECT_EQ(t, read_cntkctl_el1(), 0UL);
+    KTEST_EXPECT_EQ(t, read_mdscr_el1(), 0UL);
+    KTEST_EXPECT_EQ(t, read_contextidr_el1(), 0UL);
 }
 KTEST_CASE(el1_state_is_set);

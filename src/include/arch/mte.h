@@ -96,7 +96,7 @@
  */
 static inline int has_mte2(void)
 {
-    uint64 pfr1 = read_sysreg(id_aa64pfr1_el1);
+    uint64 pfr1 = read_id_aa64pfr1_el1();
 
     return SYS_FIELD(pfr1, ID_AA64PFR1_MTE) >= ID_AA64PFR1_MTE_MTE2;
 }
@@ -111,7 +111,7 @@ static inline void *irg(void *base)
 {
     void *tagged;
 
-    asm volatile("irg %0, %1" : "=r"(tagged) : "r"(base));
+    __asm__ volatile("irg %0, %1" : "=r"(tagged) : "r"(base));
     return tagged;
 }
 
@@ -124,7 +124,7 @@ static inline void *irg(void *base)
  */
 static inline void stg(void *va)
 {
-    asm volatile("stg %0, [%0]" : : "r"(va) : "memory");
+    __asm__ volatile("stg %0, [%0]" : : "r"(va) : "memory");
 }
 
 /*
@@ -138,7 +138,7 @@ static inline void *ldg(void *va)
 {
     void *tagged = va;
 
-    asm volatile("ldg %0, [%0]" : "+r"(tagged) : : "memory");
+    __asm__ volatile("ldg %0, [%0]" : "+r"(tagged) : : "memory");
     return tagged;
 }
 
@@ -150,7 +150,7 @@ static inline void *ldg(void *va)
  */
 static inline void stzg(void *va)
 {
-    asm volatile("stzg %0, [%0]" : : "r"(va) : "memory");
+    __asm__ volatile("stzg %0, [%0]" : : "r"(va) : "memory");
 }
 
 /*
@@ -161,12 +161,12 @@ static inline void stzg(void *va)
  */
 static inline void st2g(void *va)
 {
-    asm volatile("st2g %0, [%0]" : : "r"(va) : "memory");
+    __asm__ volatile("st2g %0, [%0]" : : "r"(va) : "memory");
 }
 
 static inline void stz2g(void *va)
 {
-    asm volatile("stz2g %0, [%0]" : : "r"(va) : "memory");
+    __asm__ volatile("stz2g %0, [%0]" : : "r"(va) : "memory");
 }
 
 void mte_init(void);
