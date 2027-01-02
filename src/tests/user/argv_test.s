@@ -6,10 +6,9 @@
  */
 
 /*
- * argvtest.s : exec(2) argv self-test program
+ * argv_test.s - return argc as the exit status
  */
 
-/* Syscall numbers */
 .include "syscall_nr.s"
 
 .section .text
@@ -19,5 +18,3 @@ _start:
     ldr     x0, [sp]
     mov     x8, #SYS_exit
     svc     #0
-.Lhang:
-    b       .Lhang

@@ -67,15 +67,17 @@ done
 findings=$(printf '%s' "$raw" | awk '
     /^Running clang-tidy in / || /^\[ *[0-9]+\/[0-9]+\]\[/ || /^$/ { next }
     /^[^ ]+:[0-9]+:[0-9]+: (warning|error): / {
-        if (b != "")
+        if (b != "") {
             print b
+        }
         b = $0
         next
     }
     { b = (b == "") ? $0 : b "\036" $0 }
     END {
-        if (b != "")
+        if (b != "") {
             print b
+        }
     }' | LC_ALL=C sort -t: -k1,1 -k2,2n -k3,3n -k4 | uniq)
 
 if [ -n "$findings" ]; then

@@ -28,7 +28,10 @@
 #                    no-map  in /reserved-memory, and must not be mapped. If it
 #                            lies over the kernel or the device tree, the kernel
 #                            must stop.
-#   --without PART   Leave out gicv3 or mte. The kernel must say so and stop.
+#   --without PART   Leave out a part of the machine. Without gicv3 or mte, the
+#                    kernel must say so and stop. Without cntfrq, the firmware
+#                    does not set the frequency of the timer. The kernel must
+#                    read it from the device tree. Needs dtc for cntfrq.
 #
 # Exit: 0 all tests passed
 #       1 a test failed, or the kernel stopped during the tests
@@ -47,6 +50,8 @@ ram_at=$((0x40000000))
 kernel_at=$((0x40200000))
 dtb_at=$((0x48000000))
 start_at=$((0x48400000))
+dtb_size=$((2 << 20)) # of our own tree, the largest that the kernel accepts
+uart_clk=24000000     # in QEMU's tree
 
 scenario='' el2='' ram='' reserve='' without=''
 complaint='' logfile='' tmp='' qemu_pid='' hung=''
@@ -106,7 +111,8 @@ case $without in
 '') ;;
 gicv3) gic=2 complaint='dtb: no GICv3 in device tree' ;;
 mte) mte=off complaint='mte_init: CPU does not implement FEAT_MTE2' ;;
-*) die "--without takes gicv3 or mte, not $without" ;;
+cntfrq) ram=${ram:-${mem}G@1G} ;;
+*) die "--without takes gicv3, mte or cntfrq, not $without" ;;
 esac
 
 regions=$(echo "$reserve" | tr , ' ')
@@ -118,7 +124,7 @@ for region in $regions; do
 done
 [ -z "$reserve" ] || ram=${ram:-${mem}G@1G}
 
-for tool in "$QEMU" timeout ${ram:+dtc}; do
+for tool in "$QEMU" timeout ${ram:+dtc} ${reserve:+dd}; do
     command -v "$tool" >/dev/null || die "$tool not found in PATH"
 done
 [ -s "$bin" ] || die "kernel image is missing or empty: $bin"
@@ -126,6 +132,16 @@ done
 newer=$(find "$tools/../src" -name '*.[chs]' -newer "$bin" | head -n 1)
 [ -z "$newer" ] ||
     die "kernel image is older than $newer: the build did not complete"
+
+# The 64-bit number at an offset of the Image header
+header_field() { od -A n -t u8 -j "$1" -N 8 "$bin" | tr -d ' '; }
+
+kernel_size=$(header_field 16)
+
+# LOADOFF= sets the place of the kernel in RAM. QEMU does not put a kernel into
+# the first 4 KB.
+offset=$(header_field 8)
+[ "$offset" -lt 4096 ] || kernel_at=$((ram_at + offset))
 
 logfile=${bin%.bin}.ktrf.log
 tmp=${bin%.bin}.runtests
@@ -147,7 +163,6 @@ cells() { printf '%#x %#x' $(($1 >> 32)) $(($1 & 0xffffffff)); }
 
 # Two regions, each given as address and size
 regions_overlap() { [ $(($1 < $3 + $4 && $3 < $1 + $2)) -eq 1 ]; }
-region_inside() { [ $(($1 >= $3 && $1 + $2 <= $3 + $4)) -eq 1 ]; }
 
 # Split kind:size@address into kind, base and size.
 split_region() {
@@ -187,9 +202,15 @@ reg_of() {
     done
 }
 
-# Print QEMU's device tree with the banks and the reserved regions added, and
-# with two more regions to test the kernel. It must ignore "off", which is
-# disabled and lies over the kernel, and report "later", which has no address.
+# Print QEMU's device tree with the banks and the reserved regions added. More
+# changes test what the kernel does with a tree that is not from QEMU:
+#   cpu@f00  is broken, and the reg of cpu@f01 is not the number of a CPU. The
+#            kernel must not use them.
+#   off      is a disabled region over the kernel. The kernel must ignore it.
+#   later    is a region without an address. The kernel must report it.
+# In QEMU's own tree, stdout-path is the path of the console. Here it is an
+# alias with options behind it. Without --reserve, it does not end with a NUL
+# and the kernel must use serial0 instead.
 write_tree() {
     keep=$(reg_of keep)
     nomap=$(reg_of no-map)
@@ -203,8 +224,22 @@ write_tree() {
 
     dtc -q -I dtb -O dts "$tmp/qemu.dtb" | tail -n +2
 
-    echo "/ { memory@40000000 { reg = <$reg>; }; };"
-    [ -n "$reserve" ] || return 0
+    echo "/ { memory@40000000 { reg = <$reg>; };"
+    echo "pl011@9000000 { clock-frequency = <$uart_clk>; };"
+    echo 'timer { clock-frequency = <62500000>; };'
+    echo 'cpus { #address-cells = <2>;'
+    n=0
+    while [ $n -lt "$cpus" ]; do
+        echo "cpu@$n { reg = <0 $(((n >> 4 << 8) + (n & 15)))>; };"
+        n=$((n + 1))
+    done
+    echo 'cpu@f00 { reg = <0 0xf00>; status = "fail"; };'
+    echo 'cpu@f01 { reg = <0 0x1000f01>; }; }; };'
+
+    path='[2f 70 73 63 69 58]' # "/psciX" without a NUL
+    [ -z "$reserve" ] || path='"console:115200n8"'
+    echo "/ { chosen { stdout-path = $path; };"
+    echo 'aliases { console = "/pl011@9000000"; }; };'
 
     echo '/ { reserved-memory {'
     echo '#address-cells = <2>; #size-cells = <2>; ranges;'
@@ -217,63 +252,80 @@ write_tree() {
 }
 
 if [ -n "$ram" ]; then
+    uart_clk=48000000
+    ! regions_overlap "$kernel_at" "$kernel_size" "$dtb_at" $((8 << 20)) ||
+        die "$(printf 'the kernel lies over the device tree at %#x' "$dtb_at")"
     "$QEMU" -M "$machine,dumpdtb=$tmp/qemu.dtb" "$@" >/dev/null 2>&1
     write_tree >"$tmp/av6.dts"
-    dtc -q -I dts -O dtb -o "$tmp/av6.dtb" "$tmp/av6.dts" ||
+    dtc -q -I dts -O dtb -S $dtb_size -o "$tmp/av6.dtb" "$tmp/av6.dts" ||
         die "cannot write the memory map into QEMU's device tree"
 
     # Machine code for the last step of a boot loader: set x0 to the device
-    # tree and x1 to x3 to 0, and jump to the kernel.
+    # tree, x1 to x3 to 0 and x4 to the kernel, and jump to x4. The code for
+    # cntfrq sets CNTFRQ_EL0 to 0.
+    set_x4=$(printf '%x' $((0xd2a00004 | kernel_at >> 16 << 5)))
+    code="0xaa1f03e1d2a90000 0xaa1f03e3aa1f03e2 0xd61f0080$set_x4"
+    [ "$without" != cntfrq ] || code="0xd503201fd51be01f $code"
     set -- "$@" -device "loader,file=$bin,addr=$kernel_at,force-raw=on" \
         -device "loader,file=$tmp/av6.dtb,addr=$dtb_at,force-raw=on" \
         -device "loader,addr=$start_at,cpu-num=0"
     at=$start_at
-    for code in 0xaa1f03e1d2a90000 0xaa1f03e3aa1f03e2 0xd61f0080d2a80404; do
-        set -- "$@" -device "loader,addr=$at,data=$code,data-len=8"
+    for word in $code; do
+        set -- "$@" -device "loader,addr=$at,data=$word,data-len=8"
         at=$((at + 8))
     done
 else
     set -- "$@" -kernel "$bin"
 fi
 
-pattern() {
-    awk -v size="$1" 'BEGIN {
-        text = "reserved by the firmware\n"
-        while (length(text) < 65536)
-            text = text text
-        for (; size > 0; size -= length(text))
-            printf "%s", substr(text, 1, size)
-    }'
+# Does a region lie over the kernel, the device tree, or the memory where QEMU
+# itself writes?
+region_is_used() {
+    regions_overlap "$1" "$2" "$kernel_at" "$kernel_size" ||
+        regions_overlap "$1" "$2" "$dtb_at" "$dtb_size" ||
+        regions_overlap "$1" "$2" "$start_at" 32 ||
+        regions_overlap "$1" "$2" "$ram_at" $((1 << 20))
 }
 
-# Fill each reserved region with a pattern, to see later whether the kernel
-# wrote to it. Leave out a region where QEMU has no memory, and one that lies
-# over the kernel or the device tree.
-if [ -n "$reserve" ]; then
-    # The Image header contains the size of the kernel in memory.
-    kernel_size=$(od -A n -t u8 -j 16 -N 8 "$bin")
-    dtb_size=$(wc -c <"$tmp/av6.dtb")
-fi
+# Fill pages of QEMU's RAM with the letter U, before QEMU starts. $1 is the
+# first page, counted from the start of the RAM, and $2 the number of pages.
+fill_pages() {
+    dd if=/dev/zero bs=4096 count="$2" 2>/dev/null | tr '\0' U |
+        dd of="$tmp/ram" bs=4096 seek="$1" conv=notrunc 2>/dev/null
+}
+
+# The reserved regions to check, as "first page:number of pages"
+filled=''
 for region in $regions; do
     split_region "$region"
     over=''
-
-    if regions_overlap "$base" "$size" "$ram_at" $((1 << 20)) ||
-        regions_overlap "$base" "$size" "$start_at" 24; then
-        die "$(printf 'QEMU itself writes to the region at %#x' "$base")"
+    if [ "$kind" != no-map ] || [ -n "$complaint" ]; then
+        : # no complaint, or the first one is known
     elif regions_overlap "$base" "$size" "$kernel_at" "$kernel_size"; then
         over=$(printf 'the kernel at %#x' "$kernel_at")
     elif regions_overlap "$base" "$size" "$dtb_at" "$dtb_size"; then
         over=$(printf 'the device tree at %#x' "$dtb_at")
-    elif region_inside "$base" "$size" "$ram_at" $((mem << 30)); then
-        pattern "$size" >"$tmp/$base"
-        set -- "$@" -device "loader,file=$tmp/$base,addr=$base,force-raw=on"
     fi
+    [ -z "$over" ] || complaint="dtb: no-map region no-map overlaps $over"
 
-    if [ -n "$over" ] && [ "$kind" = no-map ] && [ -z "$complaint" ]; then
-        complaint="dtb: no-map region no-map overlaps $over"
+    # The kernel reserves whole pages.
+    end=$(((base + size + 4095) & ~4095))
+    base=$((base & ~4095))
+    if [ "$size" -gt 0 ] && [ "$base" -ge "$ram_at" ] &&
+        [ "$end" -le $((ram_at + (mem << 30))) ] &&
+        ! region_is_used "$base" $((end - base)); then
+        filled="$filled $(((base - ram_at) >> 12)):$(((end - base) >> 12))"
     fi
 done
+
+if [ -n "$reserve" ]; then
+    # RAM is not zero when a real machine starts. The kernel takes its first
+    # memory from the end of the highest bank.
+    fill_pages $(((mem << 18) - 4096)) 4096
+    for pages in $filled; do
+        fill_pages "${pages%:*}" "${pages#*:}"
+    done
+fi
 
 setup="smp=$cpus mem=${ram:-${mem}G}${el2:+ el2}"
 setup=$setup${scenario:+ scenario=$scenario}${without:+ without=$without}
@@ -289,16 +341,17 @@ setup=$setup${reserve:+ reserve=$reserve}
 log "$info_tag booting $bin ($setup)"
 
 mkfifo "$tmp/console" || die "cannot create $tmp/console"
-timeout -k 5 $((deadline + mem / 5)) "$QEMU" -M "$machine" "$@" \
+timeout -k 5 $((deadline + mem / 2)) "$QEMU" -M "$machine" "$@" \
     >"$tmp/console" 2>&1 </dev/null &
 qemu_pid=$!
 
-# AV6 cannot power off, so stop QEMU when the tests are done or the kernel
-# panicked. After a panic, read on for a moment: another CPU may panic too.
+# AV6 cannot power off, so stop QEMU after the last test program or a panic.
+# After a panic, read on for a moment: another CPU may panic too.
 while IFS= read -r line || [ -n "$line" ]; do
     printf '%s\n' "$line"
     case $line in
-    'ktest: done '*) break ;;
+    'ktest: expect '*) ;; # the panic itself comes later
+    'utest: done') break ;;
     *'PANIC (cpu'*) timeout 0.5 cat; break ;;
     esac
 done <"$tmp/console" >>"$logfile"
@@ -309,41 +362,45 @@ stop_qemu
 # there because the last line of the kernel can be incomplete.
 fail() { printf '\n# failed: %s\n' "$1" >>"$logfile"; }
 
-# Is the check $1 true for the region and a range that the kernel lists as $2?
-any_range() {
-    ranges=$(sed -n "s/.*physmem: $2: \(0x[0-9a-f]*-0x[0-9a-f]*\) .*/\1/p" \
+expect() {
+    grep -qF "$1" "$logfile" || fail "expected in the log: $1"
+}
+
+# What no test in the kernel can see: a CPU that does not start, and wrong
+# values for the console and the timer
+check_machine() {
+    limit=$(sed -n 's/.*dtb: more than \([0-9]*\) CPUs present.*/\1/p' \
         "$logfile")
-    for range in $ranges; do
-        first=${range%-*}
-        ! "$1" "$base" "$size" "$first" $((${range#*-} - first)) || return 0
-    done
-    return 1
+    expect "smp: ${limit:-$cpus} of ${limit:-$cpus} CPUs are online"
+    expect "uart=0x9000000 irq=33 clk=$uart_clk Hz"
+    expect 'timer: freq=62500000 Hz'
+    [ "$without" != cntfrq ] ||
+        expect 'timer: CNTFRQ_EL0 unset, using DTB clock-frequency'
 }
 
+# The kernel must not write to a reserved region.
 check_regions() {
-    for region in $regions; do
-        split_region "$region"
-        what=$(printf '%s memory at %#x' "$kind" "$base")
-
-        ! any_range regions_overlap 'seg [0-9]*' || fail "kalloc owns $what"
-        [ "$kind" != no-map ] || any_range region_inside 'not mapped' ||
-            fail "the kernel does not list $what as not mapped"
-
-        [ ! -f "$tmp/$base" ] ||
-            tail -c +$((base - ram_at + 1)) "$tmp/ram" | head -c "$size" |
-            cmp -s - "$tmp/$base" ||
-            fail "the kernel wrote to $what"
+    for pages in $filled; do
+        changed=$(dd if="$tmp/ram" bs=4096 skip="${pages%:*}" \
+            count="${pages#*:}" 2>/dev/null | tr -d U | wc -c)
+        [ "$changed" -eq 0 ] || fail "the kernel wrote to the region at $(
+            printf '%#x' $((ram_at + (${pages%:*} << 12))))"
     done
-
-    grep -qF 'reserved region later has no address, skipped' "$logfile" ||
-        fail "the region without an address was not reported"
 }
 
-[ -z "$reserve" ] || [ -n "$complaint" ] || check_regions
+if [ -z "$complaint" ]; then
+    check_machine
+    check_regions
+fi
+
+programs=''
+for file in "$tools"/../src/tests/user/*_test.s; do
+    programs="$programs $(basename "$file" .s)"
+done
 
 awk -f "$tools/runtests.awk" -v banner="$banner" -v complaint="$complaint" \
-    -v scenario="$scenario" -v hung="$hung" -v ok_tag="$ok_tag" \
-    -v fail_tag="$fail_tag" "$logfile"
+    -v scenario="$scenario" -v programs="$programs" -v hung="$hung" \
+    -v ok_tag="$ok_tag" -v fail_tag="$fail_tag" "$logfile"
 status=$?
 
 [ $status -eq 0 ] || log "log: $logfile"

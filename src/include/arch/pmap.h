@@ -11,6 +11,7 @@
 #include <sys/types.h>
 
 struct kpage_list;
+struct kpage_resv;
 struct mmio_region;
 
 /* Kernel page tables */
@@ -27,11 +28,12 @@ void kstack_free(int idx);
 
 /* User page tables */
 pte_t *uvmcreate(void);
-int mappages(pte_t *pagetable, uintptr va, uintptr pa, uint64 sz, uint64 perm);
+uint64 pt_max_pages(uintptr start, uintptr end);
+void mappage(pte_t *pagetable, uintptr va, uintptr pa, uint64 perm,
+    struct kpage_resv *resv);
 int uvmcopy(pte_t *src, pte_t *dst, uint64 sz);
-uint64 uvmalloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
-    struct kpage_list *free);
-uint64 uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
+int uvmalloc(pte_t *pagetable, uint64 oldsz, uint64 newsz);
+void uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
     struct kpage_list *free);
 void uvmfree(pte_t *pagetable);
 

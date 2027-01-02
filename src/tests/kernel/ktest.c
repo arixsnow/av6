@@ -6,23 +6,23 @@
  */
 
 /*
- * ktest.c - the case runner
+ * ktest.c - run the tests and print the results
  *
- * Output is KTRF version 1.
- * KTRF: Kernel Test Report Format
+ * The output format is KTRF (Kernel Test Report Format), version 1. Each line
+ * is "ktest: VERB ...". The verbs are ktrf, count, run, note, expect, bad,
+ * pass, fail, skip and done.
  *
- * Every line is "ktest: <verb> ..." with the verbs ktrf, count, run, pass,
- * fail, skip, bad and done. No verb is a substring of another, so a grep
- * for passes cannot match a failure. run comes out before the case rather
- * than after, so a kernel that dies mid-case still names it, and a count with
- * no matching done is how a truncated run is separated from a clean one.
+ * "run" is printed before a test, so that the output names a test that stops
+ * the kernel. If "done" is missing, the kernel stopped before the last test
+ * ended.
  *
- * Output goes to the port rather than through printk. The log is the first
- * thing under test here, and a report carried by the subject proves nothing.
+ * The output goes directly to the UART and not to the kernel log, because the
+ * kernel log is also tested.
  */
 
 #include <tests/ktest.h>
 #include <arch/arm64.h>
+#include <arch/cpu.h>
 #include <arch/stdarg.h>
 #include <dev/console.h>
 #include <sys/fmt.h>
@@ -36,17 +36,31 @@ extern const struct ktest_case *__ktest_start[];
 extern const struct ktest_case *__ktest_end[];
 
 static char line[KTEST_LINE_MAX];
+static int line_len;
 
-static void flush_line(int n)
+/* Add a text to the line. One byte stays free for the newline. */
+static void line_vadd(const char *fmt, va_list ap)
 {
-    int width = KTEST_LINE_MAX - 2;
+    int room = KTEST_LINE_MAX - 1 - line_len;
+    int n = vsnprintf(line + line_len, room, fmt, ap);
 
-    if (n > width) {
-        n = width;
-    }
+    line_len += (n < room) ? n : room - 1;
+}
 
-    line[n] = '\n';
-    console_write(line, (uint64)n + 1);
+static __printflike(1, 2) void line_add(const char *fmt, ...)
+{
+    va_list ap;
+
+    va_start(ap, fmt);
+    line_vadd(fmt, ap);
+    va_end(ap);
+}
+
+static void line_end(void)
+{
+    line[line_len] = '\n';
+    console_write(line, (uint64)line_len + 1);
+    line_len = 0;
 }
 
 void ktest_init(struct ktest *t, const char *name, uint32 index)
@@ -57,15 +71,12 @@ void ktest_init(struct ktest *t, const char *name, uint32 index)
 static __printflike(1, 2) void ktest_log(const char *fmt, ...)
 {
     va_list ap;
-    int n;
 
-    n = snprintf(line, KTEST_LINE_MAX - 1, "ktest: ");
-
+    line_add("ktest: ");
     va_start(ap, fmt);
-    n += vsnprintf(line + n, KTEST_LINE_MAX - 1 - n, fmt, ap);
+    line_vadd(fmt, ap);
     va_end(ap);
-
-    flush_line(n);
+    line_end();
 }
 
 int64 ktest_memdiff(const void *a, const void *b, uint64 n)
@@ -82,38 +93,21 @@ int64 ktest_memdiff(const void *a, const void *b, uint64 n)
     return -1;
 }
 
-/*
- * A case saying something that is not a failure. Own verb so the host parser
- * skips it, and quiet for the same reason ktest_bad has it.
- */
+/* Print a remark. It does not change the result of the test. */
 void ktest_note(struct ktest *t, const char *fmt, ...)
 {
     va_list ap;
-    int n, width = KTEST_LINE_MAX - 2;
 
-    if (t->quiet) {
-        return;
-    }
-
-    n = snprintf(line, KTEST_LINE_MAX - 1, "ktest: note %u ", t->index);
-    if (n > width) {
-        n = width;
-    }
-
+    line_add("ktest: note %u ", t->index);
     va_start(ap, fmt);
-    n += vsnprintf(line + n, KTEST_LINE_MAX - 1 - n, fmt, ap);
+    line_vadd(fmt, ap);
     va_end(ap);
-
-    flush_line(n);
+    line_end();
 }
 
-/* what the log must contain for this case to have passed. */
+/* The test fails if the log does not contain this text. */
 void ktest_expect_output(struct ktest *t, const char *text)
 {
-    if (t->quiet) {
-        return;
-    }
-
     ktest_log("expect %u %s", t->index, text);
 }
 
@@ -121,7 +115,6 @@ void ktest_bad(struct ktest *t, const char *file, int lineno, const char *fmt,
     ...)
 {
     va_list ap;
-    int n, width = KTEST_LINE_MAX - 2;
 
     t->bad++;
 
@@ -129,20 +122,14 @@ void ktest_bad(struct ktest *t, const char *file, int lineno, const char *fmt,
         return;
     }
 
-    n = snprintf(line, KTEST_LINE_MAX - 1, "ktest: bad %u %s:%d ", t->index,
-        file, lineno);
-    if (n > width) {
-        n = width;
-    }
-
+    line_add("ktest: bad %u %s:%d ", t->index, file, lineno);
     va_start(ap, fmt);
-    n += vsnprintf(line + n, KTEST_LINE_MAX - 1 - n, fmt, ap);
+    line_vadd(fmt, ap);
     va_end(ap);
-
-    flush_line(n);
+    line_end();
 }
 
-/* CNTFRQ_EL0 is ticks per second. Multiply first: the divisor truncates. */
+/* freq is in ticks per second. Dividing first would lose the fraction. */
 static uint64 to_us(uint64 ticks, uint64 freq)
 {
     if (freq == 0) {
@@ -170,6 +157,7 @@ void ktest_run_all(void)
     struct ktest t;
     uint64 freq, us, started;
     uint32 total, n, i, pass, fail, skip;
+    int noff;
 
     total = (uint32)(((uintptr)__ktest_end - (uintptr)__ktest_start)
         / sizeof(*__ktest_start));
@@ -200,17 +188,13 @@ void ktest_run_all(void)
         ktest_log("run %u %s%s", t.index, t.name,
             (v[i]->flags & KTEST_NORETURN) ? " noreturn" : "");
 
+        noff = cpus[cpuid()].noff;
         us = read_cntpct();
 
-        if (v[i]->setup != NULL && v[i]->setup(&t) != 0) {
-            ktest_bad(&t, __FILE__, __LINE__, "setup failed");
-        } else {
-            v[i]->run(&t);
-        }
+        v[i]->run(&t);
 
-        if (v[i]->teardown != NULL) {
-            v[i]->teardown(&t);
-        }
+        /* Every push_off() of the test needs a pop_off(). */
+        KTEST_EXPECT_EQ(&t, cpus[cpuid()].noff, noff);
 
         us = to_us(read_cntpct() - us, freq);
 

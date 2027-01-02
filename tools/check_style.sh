@@ -33,8 +33,12 @@ if [ "$major" != "$clang_format_major" ]; then
     exit 1
 fi
 
-# Tracked files, and new ones that git does not ignore
-files() { git ls-files -z -c -o --exclude-standard -- "$@"; }
+# Tracked files, and new ones that git does not ignore. git also lists files
+# that were moved or deleted, until the change is staged. ls leaves them out.
+files() {
+    git ls-files -z -c -o --exclude-standard -- "$@" |
+        xargs -0 ls -d 2>/dev/null | tr '\n' '\0'
+}
 
 status=0
 files '*.c' '*.h' | xargs -0 "$CLANG_FORMAT" --dry-run --Werror || status=1

@@ -47,7 +47,7 @@ static _Alignas(PGSIZE) pte_t l0_reserved[TABLE_ENTRIES];
 uintptr image_phys;
 
 static pte_t *ptalloc(void);
-static pte_t *walk(pte_t *pagetable, uintptr va, int alloc);
+static pte_t *walk(pte_t *pagetable, uintptr va, struct kpage_resv *resv);
 
 static struct spinlock kstack_lock = SPINLOCK_INIT("kstack");
 static bit_decl(kstack_slotmap, KSTACK_NSLOTS);
@@ -257,7 +257,7 @@ static uint64 pa_range(void)
 {
     uint64 parange = SYS_FIELD(read_id_aa64mmfr0_el1(), ID_AA64MMFR0_PARANGE);
 
-    /* av6 walks 48-bit tables; a wider PARange would change PTE bits [51:48] */
+    /* A page table entry holds a physical address of at most 48 bits. */
     return (parange > ID_AA64MMFR0_PARANGE_48) ? ID_AA64MMFR0_PARANGE_48
                                                : parange;
 }
@@ -414,28 +414,28 @@ void *mapro(uintptr pa, uint64 size)
     return kmap(pa, size, BLOCK_NORMAL_RO, PAGE_KERNEL_RO);
 }
 
+/* How many pages [start, end) needs at most, with its page tables */
+uint64 pt_max_pages(uintptr start, uintptr end)
+{
+    uint64 n = 0;
+
+    if (start >= end) {
+        return 0;
+    }
+
+    for (int level = 0; level < 4; level++) {
+        n += ((end - 1) >> pt_shift[level]) - (start >> pt_shift[level]) + 1;
+    }
+
+    return n;
+}
+
 /* Per-process kernel stacks (the kstack window) */
 
 /* kstack_base_va - VA of slot's lowest stack page, just above the guard. */
 static uint64 kstack_base_va(int idx)
 {
     return KSTACK_WINDOW + idx * KSTACK_SLOT_SIZE + KSTACK_GUARD_SIZE;
-}
-
-/* Caller holds kstack_lock. */
-static void kstack_unmap(uint64 base_va, int npages, struct kpage_list *free)
-{
-    pte_t *pte;
-
-    for (int i = 0; i < npages; i++) {
-        pte = walk(kernel_l0, base_va + (uint64)i * PGSIZE, 0);
-        if (pte != NULL && (*pte & PTE_VALID)) {
-            kpage_defer(free, (char *)PA_TO_KVA(PTE_ADDR(*pte)));
-            *pte = 0;
-        }
-    }
-
-    tlbi_vaae1is_range(base_va, (uint64)npages);
 }
 
 /*
@@ -447,43 +447,34 @@ static void kstack_unmap(uint64 base_va, int npages, struct kpage_list *free)
  */
 uint64 kstack_alloc(int idx)
 {
-    struct kpage_list free = {NULL};
-    uint64 base_va, va;
-    int i;
-    char *mem;
+    struct kpage_resv resv;
+    uintptr va, base_va, top;
     pte_t *pte;
 
     KASSERT(idx >= 0 && (idx + 1) * KSTACK_SLOT_SIZE <= KSTACK_WINDOW_SIZE,
         "kstack_alloc: slot %d outside the kstack window", idx);
 
     base_va = kstack_base_va(idx);
+    top = KSTACK_WINDOW + (idx + 1) * KSTACK_SLOT_SIZE;
+
+    if (!kpage_reserve(&resv, pt_max_pages(base_va, top))) {
+        return 0;
+    }
 
     acquire_spinlock(&kstack_lock);
 
-    for (i = 0; i < KSTACK_PAGES; i++) {
-        va = base_va + (uint64)i * PGSIZE;
-
-        pte = walk(kernel_l0, va, 1);
-        mem = (pte != NULL) ? kpage_alloc() : NULL;
-        if (pte == NULL || mem == NULL) {
-            /* out of memory (L3 page or stack page) : unwind, then fail */
-            if (mem != NULL) {
-                kpage_free(mem);
-            }
-            kstack_unmap(base_va, i, &free);
-            release_spinlock(&kstack_lock);
-            kpage_free_list(&free);
-            return 0;
-        }
-        *pte = KVA_TO_PA((uintptr)mem) | PAGE_KERNEL;
+    for (va = base_va; va < top; va += PGSIZE) {
+        pte = walk(kernel_l0, va, &resv);
+        *pte = KVA_TO_PA((uintptr)kpage_take(&resv)) | PAGE_KERNEL;
     }
 
     dsb_ishst();
     isb();
 
     release_spinlock(&kstack_lock);
+    kpage_unreserve(&resv);
 
-    return KSTACK_WINDOW + (idx + 1) * KSTACK_SLOT_SIZE;
+    return top;
 }
 
 /*
@@ -498,10 +489,21 @@ uint64 kstack_alloc(int idx)
  */
 void kstack_free(int idx)
 {
+    const uintptr base_va = kstack_base_va(idx);
     struct kpage_list free = {NULL};
+    pte_t *pte;
 
     acquire_spinlock(&kstack_lock);
-    kstack_unmap(kstack_base_va(idx), KSTACK_PAGES, &free);
+
+    for (int i = 0; i < KSTACK_PAGES; i++) {
+        pte = walk(kernel_l0, base_va + (uint64)i * PGSIZE, NULL);
+        KASSERT(pte != NULL && (*pte & PTE_VALID),
+            "kstack_free: slot %d has no page %d", idx, i);
+        kpage_defer(&free, (char *)PA_TO_KVA(PTE_ADDR(*pte)));
+        *pte = 0;
+    }
+    tlbi_vaae1is_range(base_va, KSTACK_PAGES);
+
     release_spinlock(&kstack_lock);
 
     kpage_free_list(&free);
@@ -537,38 +539,32 @@ void kstack_slot_free(int slot)
 
 /* User page tables */
 
-/*
- * Allocate a page-table page: kalloc + zero + strip MTE tags
- *
- * Page table entries store physical addresses. The MTE tag from
- * kalloc must be stripped before converting KVA->PA for the entry.
- * Returns the clean (untagged) KVA.
- */
-static pte_t *ptalloc(void)
+/* Make an empty table out of a new page. */
+static pte_t *pt_init(char *page)
 {
-    char *mem;
-
-    mem = kpage_alloc();
-    if (mem == NULL) {
-        return NULL;
-    }
-
-    memset(mem, 0, PGSIZE);
+    memset(page, 0, PGSIZE);
     /* No CPU may see the link to this table before the zeroes. */
     dsb_ishst();
 
-    return (pte_t *)mem;
+    return (pte_t *)page;
+}
+
+static pte_t *ptalloc(void)
+{
+    char *page = kpage_alloc();
+
+    return page != NULL ? pt_init(page) : NULL;
 }
 
 /*
- * Walk the 4-level page table to find the L3 PTE for a user VA.
+ * Find the L3 entry of a user address.
  *
- * If alloc is set, missing intermediate tables are allocated.
- * Returns pointer to the L3 PTE, or NULL on failure.
+ * A missing table is made from a page of resv. If resv is NULL, nothing is
+ * made, and the result is NULL if a table is missing.
  *
  * L0[VA[47:39]] -> L1[VA[38:30]] -> L2[VA[29:21]] -> L3[VA[20:12]]
  */
-static pte_t *walk(pte_t *pagetable, uintptr va, int alloc)
+static pte_t *walk(pte_t *pagetable, uintptr va, struct kpage_resv *resv)
 {
     pte_t *pte, *next;
     int level;
@@ -580,15 +576,11 @@ static pte_t *walk(pte_t *pagetable, uintptr va, int alloc)
             /* follow table desc to next level */
             pagetable = (pte_t *)PA_TO_KVA(PTE_ADDR(*pte));
         } else {
-            if (!alloc) {
+            if (resv == NULL) {
                 return NULL;
             }
 
-            next = ptalloc();
-            if (next == NULL) {
-                return NULL;
-            }
-
+            next = pt_init(kpage_take(resv));
             *pte = KVA_TO_PA((uintptr)next) | PTE_VALID | PTE_TABLE;
             pagetable = next;
         }
@@ -598,48 +590,23 @@ static pte_t *walk(pte_t *pagetable, uintptr va, int alloc)
     return &pagetable[L3X(va)];
 }
 
-/*
- * Map a range of user virtual addresses to physical addresses.
- *
- * va and pa must be page-aligned. Creates L3 page entries
- * with the given permission bits.
- *
- * Returns 0 on success, -1 on failure (out of memory)
- */
-int mappages(pte_t *pagetable, uintptr va, uintptr pa, uint64 sz, uint64 perm)
+/* Map the page at pa to the user address va. New tables take pages of resv. */
+void mappage(pte_t *pagetable, uintptr va, uintptr pa, uint64 perm,
+    struct kpage_resv *resv)
 {
-    uintptr a, last;
     pte_t *pte;
 
-    KASSERT(sz != 0, "mappages: sz == 0");
-    KASSERT(va < MAXUVA && sz <= MAXUVA - va,
-        "mappages: %lu bytes at va %#lx out of range", sz, va);
-    KASSERT(perm & PTE_NG, "mappages: global user mapping at va %#lx", va);
+    KASSERT(va < MAXUVA, "mappage: va %#lx out of range", va);
+    KASSERT(((va | pa) & (PGSIZE - 1)) == 0,
+        "mappage: va %#lx or pa %#lx is not aligned", va, pa);
+    KASSERT(perm & PTE_NG, "mappage: global user mapping at va %#lx", va);
 
-    a = PGROUNDDW(va);
-    last = PGROUNDDW(va + sz - 1);
+    pte = walk(pagetable, va, resv);
+    KASSERT(!(*pte & PTE_VALID), "mappage: remap at va %#lx", va);
+    *pte = pa | perm;
 
-    while (true) {
-        pte = walk(pagetable, a, 1);
-        if (pte == NULL) {
-            return -1;
-        }
-
-        KASSERT(!(*pte & PTE_VALID), "mappages: remap at va %#lx", a);
-
-        *pte = pa | perm;
-        if (a == last) {
-            break;
-        }
-
-        a += PGSIZE;
-        pa += PGSIZE;
-    }
-
-    /* Publish every PTE written above */
+    /* The table walks of all CPUs must see the entry. */
     dsb_ishst();
-
-    return 0;
 }
 
 /*
@@ -674,107 +641,118 @@ void icache_sync_page(void *page)
 }
 
 /*
- * uvmcopy: duplicate a user address space for fork()
+ * Move *va to the first mapped page in [*va, end) and return its entry, or NULL
+ * if there is none.
+ */
+static pte_t *next_mapped(pte_t *pagetable, uintptr *va, uintptr end)
+{
+    pte_t *table, *pte;
+    int level;
+
+    while (*va < end) {
+        table = pagetable;
+        for (level = 0;; level++) {
+            pte = &table[pt_index(*va, level)];
+            if ((*pte & PTE_VALID) == 0) {
+                break;
+            }
+            if (level == 3) {
+                return pte;
+            }
+            table = (pte_t *)PA_TO_KVA(PTE_ADDR(*pte));
+        }
+        *va = pt_next(*va, end, pt_shift[level]);
+    }
+
+    return NULL;
+}
+
+/* How many pages uvmcopy() needs, with the page tables */
+static uint64 uvm_count_pages(pte_t *src, uintptr end)
+{
+    uintptr last = MAXUVA;
+    uint64 n = 0;
+
+    for (uintptr va = USER_BASE; next_mapped(src, &va, end) != NULL;
+        va += PGSIZE) {
+        for (int level = 0; level < 4; level++) {
+            n += (va >> pt_shift[level]) != (last >> pt_shift[level]);
+        }
+        last = va;
+    }
+
+    return n;
+}
+
+/*
+ * uvmcopy : copy the first sz bytes of user memory from src to dst, for fork()
  *
- * Walks src's mappings in [USER_BASE, USER_BASE + sz) and creates
- * a parallel mapping in dst with freshly allocated, byte-for-byte
- * copies of each page. Page permissions/attrs are inherited from
- * source PTE (so RX code stays RX, RW data stays RW once we have
- * those distinctions).
+ * Every new page has the same rights as the old one. dst has no tables yet.
+ * Returns -1, with dst unchanged, if there is not enough memory.
  *
- * Returns 0 on success, -1 on out-of-memory. On failure the caller
- * is expected to release dst via uvmfree(), which copes with
- * partially-populated pagetables.
- *
- * MTE note: page contents are copied via the kernel DMAP (untagged),
- * but per-granule allocation tags are NOT propagated. Userland that
- * carries IRG-tagged pointers across fork() will tag-fault.
+ * The MTE tags are not copied, so a tagged pointer of the parent causes a tag
+ * fault in the child.
  */
 int uvmcopy(pte_t *src, pte_t *dst, uint64 sz)
 {
-    pte_t *pte;
-    uintptr pa, va;
+    struct kpage_resv resv;
+    uintptr pa, va, end = USER_BASE + sz;
     uint64 flags;
-    char *mem;
+    pte_t *pte;
+    char *page;
 
     KASSERT(sz <= MAXUVA, "uvmcopy: size %lu out of range", sz);
 
-    for (va = USER_BASE; va < USER_BASE + sz; va += PGSIZE) {
-        pte = walk(src, va, 0x0);
-        if (pte == NULL || (*pte & PTE_VALID) == 0) {
-            continue;
-        }
+    if (!kpage_reserve(&resv, uvm_count_pages(src, end))) {
+        return -1;
+    }
 
+    for (va = USER_BASE; (pte = next_mapped(src, &va, end)) != NULL;
+        va += PGSIZE) {
         pa = PTE_ADDR(*pte);
         flags = *pte ^ pa;
 
-        mem = kpage_alloc();
-        if (mem == NULL) {
-            return -1;
+        page = kpage_take(&resv);
+        memcpy(page, (void *)PA_TO_KVA(pa), PGSIZE);
+
+        if ((flags & PTE_UXN) == 0) {
+            icache_sync_page(page);
         }
 
-        memcpy(mem, (void *)PA_TO_KVA(pa), PGSIZE);
-
-        /*
-         * Make the copied page coherent for instruction fetch:
-         * a forked code page lands via D-cache writes the I-cache
-         * cannot see. icache_sync_page covers the whole page.
-         */
-        icache_sync_page(mem);
-
-        if (mappages(dst, va, KVA_TO_PA((uintptr)mem), PGSIZE, flags) < 0) {
-            kpage_free(mem);
-            return -1;
-        }
+        mappage(dst, va, KVA_TO_PA((uintptr)page), flags, &resv);
     }
+
+    KASSERT(resv.left == 0, "uvmcopy: %lu pages were not needed", resv.left);
 
     return 0;
 }
 
 /*
- * uvmalloc : grow the user mapping from oldsz to newsz.
+ * uvmalloc : grow the user memory from oldsz to newsz bytes.
  *
- * Allocates and zeroes pages for [PGROUNDUP(oldsz), newsz) and
- * maps them with PAGE_USER permissions. On out-of-memory, the pages
- * it mapped go on free and it returns 0.
- *
- * Returns the new size (newsz) on success, 0 on failure.
- *
- * Both oldsz and newsz are byte counts measured from USER_BASE
- * (matching uvmcopy's convention). The caller (growproc) passes
- * p->sz directly.
+ * Both sizes count from USER_BASE. The new pages are zero. Returns -1, with
+ * nothing changed, if there is not enough memory.
  */
-uint64 uvmalloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
-    struct kpage_list *free)
+int uvmalloc(pte_t *pagetable, uint64 oldsz, uint64 newsz)
 {
-    char *mem;
-    uint64 a;
-    int err;
+    const uintptr start = USER_BASE + PGROUNDUP(oldsz);
+    const uintptr end = USER_BASE + PGROUNDUP(newsz);
+    struct kpage_resv resv;
+    char *page;
 
-    if (newsz < oldsz) {
-        return oldsz;
+    if (!kpage_reserve(&resv, pt_max_pages(start, end))) {
+        return -1;
     }
 
-    oldsz = PGROUNDUP(oldsz);
-    for (a = oldsz; a < newsz; a += PGSIZE) {
-        mem = kpage_alloc();
-        if (mem == NULL) {
-            uvmdealloc(pagetable, a, oldsz, free);
-            return 0;
-        }
-
-        memset(mem, 0, PGSIZE);
-
-        err = mappages(pagetable, USER_BASE + a, KVA_TO_PA((uintptr)mem),
-            PGSIZE, PAGE_USER);
-        if (err < 0) {
-            kpage_free(mem);
-            uvmdealloc(pagetable, a, oldsz, free);
-            return 0;
-        }
+    for (uintptr va = start; va < end; va += PGSIZE) {
+        page = kpage_take(&resv);
+        memset(page, 0, PGSIZE);
+        mappage(pagetable, va, KVA_TO_PA((uintptr)page), PAGE_USER, &resv);
     }
 
-    return newsz;
+    kpage_unreserve(&resv);
+
+    return 0;
 }
 
 static bool pt_empty(const pte_t *table)
@@ -870,24 +848,15 @@ static void unmap_l0(pte_t *l0, uintptr va, uintptr end,
 }
 
 /*
- * uvmdealloc : shrink the user mapping from oldsz to newsz.
+ * uvmdealloc : shrink the user memory from oldsz to newsz bytes.
  *
- * Walks each leaf PTE in [PGROUNDUP(newsz), PGROUNDUP(oldsz)),
- * clears it, and puts the underlying page on free.
- *
- * Returns newsz unconditionally (the operation cannot fail; pages
- * outside the active range are simply not freed).
- *
- * The caller invalidates the TLB, then frees the pages on free.
+ * The removed pages go to the list free. The caller must invalidate the TLB
+ * before it frees the list.
  */
-uint64 uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
+void uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
     struct kpage_list *free)
 {
     uintptr va_start, va_end;
-
-    if (newsz >= oldsz) {
-        return oldsz;
-    }
 
     va_start = USER_BASE + PGROUNDUP(newsz);
     va_end = USER_BASE + PGROUNDUP(oldsz);
@@ -895,16 +864,9 @@ uint64 uvmdealloc(pte_t *pagetable, uint64 oldsz, uint64 newsz,
     if (va_start < va_end) {
         unmap_l0(pagetable, va_start, va_end, free);
     }
-
-    return newsz;
 }
 
-/*
- * Create an empty user page table (just the L0 page)
- *
- * Returns pointer to the L0 table, or NULL on failure.
- * The caller must map pages into it with mappages().
- */
+/* Create an empty user page table. Returns its L0 table, or NULL. */
 pte_t *uvmcreate(void)
 {
     return ptalloc();

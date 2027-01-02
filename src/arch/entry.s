@@ -261,6 +261,28 @@ entry_misaligned:
     wfe
     b       entry_misaligned
 
+.ifdef AV6_DIRTY
+/* DIRTY=1 test build: junk in the registers that el1_enter sets. */
+.macro el1_junk
+    mov     x0, #(3 << 20)
+    msr     cpacr_el1, x0
+    mov     x0, #0x3ff
+    msr     cntkctl_el1, x0
+    mov     w0, #0x2000
+    msr     mdscr_el1, x0
+    msr     contextidr_el1, x0
+    msr     tpidr_el0, x0
+    msr     tpidrro_el0, x0
+    mrs     x0, id_aa64dfr0_el1
+    ubfx    x0, x0, #8, #4              /* PMUVer */
+    cbz     x0, 1f
+    cmp     x0, #0xf
+    b.eq    1f
+    msr     pmuserenr_el0, x0
+1:
+.endm
+.endif
+
 /*
  * el_setup: return to the caller (address in x30) at EL1 with a known PSTATE
  * and every register that can trap it set. They reset UNKNOWN. Entry
@@ -275,13 +297,7 @@ el_setup:
 
     /* EL1, MMU off. eret to ourselves to set PSTATE. */
 .ifdef AV6_DIRTY
-    /* DIRTY=1 test build: junk that firmware is free to leave here. */
-    mov     x0, #(3 << 20)
-    msr     cpacr_el1, x0
-    mov     x0, #0x3ff
-    msr     cntkctl_el1, x0
-    mov     w0, #0x2000
-    msr     mdscr_el1, x0
+    el1_junk
 .endif
     mov     w0, #(SCTLR_EL1_OFF & 0xffff)
     movk    w0, #(SCTLR_EL1_OFF >> 16), lsl #16
@@ -305,12 +321,7 @@ el2_setup:
     msr     cnthctl_el2, xzr
     mov     x0, #-1
     msr     mdcr_el2, x0
-    mov     x0, #(3 << 20)
-    msr     cpacr_el1, x0
-    mov     x0, #0x3ff
-    msr     cntkctl_el1, x0
-    mov     w0, #0x2000
-    msr     mdscr_el1, x0
+    el1_junk
     mov     x0, #1
     msr     sctlr_el1, x0
 .endif

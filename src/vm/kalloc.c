@@ -56,6 +56,8 @@ static uint64 npages;      /* descriptors allocated */
 static struct {
     struct spinlock lock;
     struct page *freelist;
+    uint64 nfree;     /* pages on freelist */
+    uint64 nreserved; /* of these, reserved by kpage_reserve() */
 } kmem;
 
 /* PA -> descriptor, or NULL if pa is not usable RAM */
@@ -104,6 +106,16 @@ int kpage_is_slab(void *va)
     return pg != NULL && pg->flags == PG_SLAB;
 }
 
+/* Caller holds kmem.lock. */
+static void page_free_locked(struct page *pg)
+{
+    pg->flags = PG_FREE;
+    pg->refcnt = 0;
+    pg->next = kmem.freelist;
+    kmem.freelist = pg;
+    kmem.nfree++;
+}
+
 /*
  * kinit - carve the descriptor array and build the freelist.
  *
@@ -148,29 +160,18 @@ void kinit(void)
      * Every page of every segment is free by now. Each reachable descriptor is
      * written exactly once, so the array needs no prior zeroing.
      */
+    acquire_spinlock(&kmem.lock);
     for (i = 0; i < vm_phys_nsegs; i++) {
         for (pa = vm_phys_segs[i].start; pa < vm_phys_segs[i].end;
             pa += PGSIZE) {
-            pg = pa_to_page(pa);
-            pg->flags = PG_FREE;
-            pg->refcnt = 0;
-            pg->next = kmem.freelist;
-            kmem.freelist = pg;
+            page_free_locked(pa_to_page(pa));
         }
     }
+    release_spinlock(&kmem.lock);
 
     physmem_print();
     printk("kalloc: %lu MB free in %d segment(s), %lu KB of descriptors\n",
         physmem_size() >> MB_SHIFT, vm_phys_nsegs, array_bytes >> KB_SHIFT);
-}
-
-/* Caller holds kmem.lock. */
-static void page_free_locked(struct page *pg)
-{
-    pg->flags = PG_FREE;
-    pg->refcnt = 0;
-    pg->next = kmem.freelist;
-    kmem.freelist = pg;
 }
 
 void kpage_free(const char *vaddr)
@@ -232,15 +233,23 @@ void kpage_free_list(struct kpage_list *list)
     release_spinlock(&kmem.lock);
 }
 
-static struct page *freelist_pop(void)
+/* Take a page of resv. If resv is NULL, take one that is not reserved. */
+static struct page *freelist_pop(struct kpage_resv *resv)
 {
-    struct page *pg;
+    struct page *pg = NULL;
 
     acquire_spinlock(&kmem.lock);
 
-    pg = kmem.freelist;
-    if (pg != NULL) {
+    if (resv != NULL) {
+        KASSERT(resv->left > 0, "kpage_take: nothing left of the reservation");
+        resv->left--;
+        kmem.nreserved--;
+    }
+
+    if (kmem.nfree > kmem.nreserved) {
+        pg = kmem.freelist;
         kmem.freelist = pg->next;
+        kmem.nfree--;
         pg->flags = PG_USED;
         pg->refcnt = 1;
     }
@@ -254,9 +263,9 @@ char *kpage_alloc(void)
 {
     struct page *pg;
 
-    pg = freelist_pop();
+    pg = freelist_pop(NULL);
     if (pg == NULL && kmem_reclaim() > 0) {
-        pg = freelist_pop();
+        pg = freelist_pop(NULL);
     }
 
     if (pg == NULL) {
@@ -264,4 +273,49 @@ char *kpage_alloc(void)
     }
 
     return (char *)PA_TO_KVA(page_to_pa(pg));
+}
+
+static bool freelist_reserve(uint64 n)
+{
+    bool ok;
+
+    acquire_spinlock(&kmem.lock);
+    ok = n <= kmem.nfree - kmem.nreserved;
+    if (ok) {
+        kmem.nreserved += n;
+    }
+    release_spinlock(&kmem.lock);
+
+    return ok;
+}
+
+bool kpage_reserve(struct kpage_resv *resv, uint64 n)
+{
+    bool ok;
+
+    ok = freelist_reserve(n);
+    if (!ok && kmem_reclaim() > 0) {
+        ok = freelist_reserve(n);
+    }
+    resv->left = ok ? n : 0;
+
+    return ok;
+}
+
+char *kpage_take(struct kpage_resv *resv)
+{
+    struct page *pg = freelist_pop(resv);
+
+    KASSERT(pg != NULL, "kpage_take: a reserved page is missing");
+
+    return (char *)PA_TO_KVA(page_to_pa(pg));
+}
+
+void kpage_unreserve(struct kpage_resv *resv)
+{
+    acquire_spinlock(&kmem.lock);
+    kmem.nreserved -= resv->left;
+    release_spinlock(&kmem.lock);
+
+    resv->left = 0;
 }

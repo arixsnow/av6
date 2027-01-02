@@ -229,23 +229,26 @@
         | PTE_SH_INNER | PTE_AF | PTE_PXN | PTE_UXN)
 
 /*
- * Page descriptor template (L3 user mappings)
+ * L3 entries for user pages
  *
- * At L3, PTE_TABLE (bit 1) = 1 means "page descriptor" (not table).
- * The architecture reuses bit 1 with different meaning at L3.
+ * PAGE_USER: data, can be read and written
+ * PAGE_USER_RO: constants, can only be read
+ * PAGE_USER_TEXT: code, can be read and executed
  *
- * PAGE_USER: user-accessible 4KB page
- *      Tagged Normal Memory (MT_NORMAL_TAGGED) : every 16-byte
- *          granule carries an allocation tag, checked on EL0
- *          loads/stores when SCTLR.TCF0 = sync
- *      Kernel + User RW
- *      Inner shareable
- *      PXN: Kernel cannot execute user memory
- *      UXN clear: user CAN execute (for code pages)
- *      nG: only the owning ASID matches the entry
+ * In an L3 entry, the bit PTE_TABLE means "page" and not "table". PTE_PXN: the
+ * kernel cannot execute the page. PTE_NG: the TLB entry is only for the ASID of
+ * the process. MT_NORMAL_TAGGED: the memory has MTE tags.
  */
 #define PAGE_USER                                                           \
     (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL_TAGGED) | PTE_AP_RW_ALL \
+        | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN | PTE_UXN)
+
+#define PAGE_USER_RO                                                        \
+    (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL_TAGGED) | PTE_AP_RO_ALL \
+        | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN | PTE_UXN)
+
+#define PAGE_USER_TEXT                                                      \
+    (PTE_VALID | PTE_TABLE | PTE_ATTRINDX(MT_NORMAL_TAGGED) | PTE_AP_RO_ALL \
         | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN)
 
 /*

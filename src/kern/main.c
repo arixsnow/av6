@@ -52,12 +52,12 @@ void main(uintptr dtb_pa)
     gic_inithart();
     timer_inithart();
     smp_init();
-    userinit();
 
 #ifdef AV6_KTEST
     ktest_run_all();
 #endif
 
+    userinit();
     daif_procctx();
     printk("BSP: enabling scheduler...\n");
     scheduler();

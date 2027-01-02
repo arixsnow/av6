@@ -108,11 +108,8 @@ static inline uintptr image_to_pa(uintptr va)
 #define KVA_STRIP_TAG(addr) ((uintptr)(addr) | (0xFUL << 56))
 
 /*
- * User virtual address layout
- *
- * initcode is mapped at VA 0. User stack pointer starts at PGSIZE
- * (grows down into the same page) for now!
- * Later should add text/data/stack/heap separation.
+ * User addresses, from low to high: the segments of the program, one page of
+ * stack, the heap.
  */
 #define USER_BASE 0x0UL
 

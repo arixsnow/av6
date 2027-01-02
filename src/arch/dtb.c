@@ -490,6 +490,7 @@ static int dtb_console_node(const struct fdt *fdt, struct fdt_node *node)
 /* The header is mapped first, because it holds the size of the rest. */
 void dtb_open(uintptr pa)
 {
+    const char *why;
     uint32 size;
 
     if (pa == 0 || (pa & (FDT_ALIGN - 1)) != 0) {
@@ -504,7 +505,11 @@ void dtb_open(uintptr pa)
     physmem_exclude_region(pa, size);
     boot_fdt_pages.addr = PGROUNDDW(pa);
     boot_fdt_pages.size = PGROUNDUP(pa + size) - PGROUNDDW(pa);
-    fdt_open(&boot_fdt, mapro(pa, size));
+
+    why = fdt_open(&boot_fdt, mapro(pa, size));
+    if (why != NULL) {
+        panic("dtb: device tree at %#lx: %s", pa, why);
+    }
 }
 
 /* Find the console first, so that every later error is seen. */

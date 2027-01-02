@@ -84,10 +84,8 @@ static uint64 sys_getpid(void)
 /*
  * sys_fork : duplicate the calling process.
  *
- * fork() returns the child's pid in the parent and 0 in the child;
- * -1 on failure. The child wakes up inside scheduler, runs through
- * forkret -> usertrapret, and re-enters userspace at the instruction
- * after the SVC with x0 = 0 (set by fork() in the child's trapframe).
+ * Returns the pid of the child in the parent, 0 in the child, or -1 if there is
+ * no child because fork() failed.
  */
 static uint64 sys_fork(void)
 {
@@ -110,10 +108,10 @@ static uint64 sys_exit(void)
 }
 
 /*
- * sys_wait(xstatus) : reap a ZOMBIE child
+ * sys_wait(xstatus) : wait until a child has ended.
  *
- * xstatus is a user VA (or 0). On success returns the reaped
- * child's pid; -1 ir the caller has no children or copyout fails.
+ * xstatus is the user address for the exit status, or 0. Returns the pid of the
+ * child, or -1 if there is no child or the status cannot be written.
  */
 static uint64 sys_wait(void)
 {
@@ -139,25 +137,19 @@ static uint64 sys_kill(void)
 }
 
 /*
- * sys_sbrk(n) : grow / shrink the user heap by n bytes.
+ * sys_sbrk(n) : grow the heap by n bytes, or shrink it if n is negative.
  *
- * Returns the OLD program break (= old p->sz) on success,
- * so a follow-up alloc can use the just-mapped range starting
- * there. Returns (uint64)-1 on failure (out of memory, or
- * shrink would underflow USER_BASE).
- *
- * POSIX semantics : sbrk(0) returns the current break without
- * modifying it.
+ * Returns the old end of the heap. Returns -1 if there is not enough memory, or
+ * if the heap is too small to shrink by that much. sbrk(0) changes nothing.
  */
 static uint64 sys_sbrk(void)
 {
-    int n;
-    uint64 old;
+    uint64 n, old;
 
-    argint(0, &n);
+    arglong(0, &n);
 
     old = myproc()->sz;
-    if (growproc(n) < 0) {
+    if (growproc((int64)n) < 0) {
         return (uint64)-1;
     }
     return old;

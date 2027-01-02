@@ -25,21 +25,12 @@
  */
 #define MAXARG 32
 
-/*
- * loadelf : parse an ELF blob and populate pagetable with its segments.
- *
- * pagetable : already-allocated user pagetable (from uvmcreate())
- * bytes : kernel pointer to the ELF image
- * size : length of the image in bytes
- * entry_out : on success, set to ELF e_entry (the first user PC)
- * sz_out : on success, set to PGROUNDUP(highest mapped VA + 1)
- *
- * Returns 0 on success or -1 on validation / load failure. On failure,
- * pagetable may be partially populated. The caller MUST tear it down
- * (uvmfree) before retrying or dropping it.
- */
-int loadelf(pte_t *pagetable, const uchar *bytes, uint64 size,
-    uintptr *entry_out, uint64 *sz_out);
+/* A user program in the kernel image */
+struct embedded_prog {
+    const char *path;
+    const uchar *elf;
+    uint64 size;
+};
 
 /*
  * exec : replace the calling process's address space with the ELF
@@ -59,6 +50,8 @@ int loadelf(pte_t *pagetable, const uchar *bytes, uint64 size,
  * argv). On any -1 path the caller's address space is left unchanged.
  */
 int exec(const char *path, uintptr uargv);
+
+const struct embedded_prog *exec_lookup(const char *path);
 
 int exec_build_stack(char *stack, uint64 new_sz, const char *argbuf, int argc,
     uint64 pos, uintptr *spp);

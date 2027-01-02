@@ -29,6 +29,7 @@
 #include <arch/mmu.h>
 #include <arch/pmap.h>
 #include <sys/bitstring.h>
+#include <sys/elf.h>
 #include <sys/exec.h>
 #include <sys/kassert.h>
 #include <sys/kio.h>
@@ -58,9 +59,6 @@ static struct spinlock wait_lock;   /* protects proc->parent */
 static bit_decl(pidmap, KSTACK_NSLOTS); /* 1 = pid in use, pid 0 is reserved */
 
 struct proc *initproc;
-
-extern uchar init_elf_start[];
-extern uchar init_elf_end[];
 
 /* recycling pid allocator */
 
@@ -219,6 +217,7 @@ static struct proc *allocproc(void)
     p->pagetable = NULL;
     p->isrc = NULL;
     p->sz = 0;
+    p->heap_start = 0;
     p->asid_ctx = 0;
     p->name[0] = '\0';
 
@@ -295,11 +294,16 @@ void forkret(void)
 
 void userinit(void)
 {
+    const struct embedded_prog *init;
+    struct elf_image image;
     struct proc *p;
-    uintptr entry, sp;
-    uint64 sz, elf_size;
-    char *stack;
-    int pid, err;
+    uintptr sp;
+    int pid;
+
+    init = exec_lookup("/init");
+    if (init == NULL) {
+        panic("userinit: no /init");
+    }
 
     p = allocproc();
     if (p == NULL) {
@@ -311,31 +315,19 @@ void userinit(void)
         panic("userinit: uvmcreate failed");
     }
 
-    elf_size = (uintptr)init_elf_end - (uintptr)init_elf_start;
-    if (loadelf(p->pagetable, init_elf_start, elf_size, &entry, &sz) < 0) {
+    if (loadelf(p->pagetable, init->elf, init->size, &image) < 0) {
         panic("userinit: loadelf failed");
     }
 
-    stack = kpage_alloc();
-    if (stack == NULL) {
-        panic("userinit: kalloc failed");
-    }
-    memset(stack, 0, PGSIZE);
-
-    err = mappages(p->pagetable, USER_BASE + sz, KVA_TO_PA((uintptr)stack),
-        PGSIZE, PAGE_USER);
-    if (err < 0) {
-        panic("userinit: stack mappages failed");
-    }
-
-    if (exec_build_stack(stack, sz, NULL, 0, 0, &sp) < 0) {
+    if (exec_build_stack(image.stack, image.end, NULL, 0, 0, &sp) < 0) {
         panic("userinit: no room for the initial stack");
     }
 
-    p->sz = sz + PGSIZE;
+    p->sz = image.end + PGSIZE;
+    p->heap_start = p->sz;
 
     memset(p->tf, 0, sizeof(*p->tf));
-    p->tf->elr = entry;
+    p->tf->elr = image.entry;
     p->tf->spsr = 0x0;
     p->tf->sp = sp;
 
@@ -345,8 +337,8 @@ void userinit(void)
     pid = p->pid;
     initproc = p;
 
-    printk("userinit: pid %d created (entry=%p, sz=%lu)\n", pid, (void *)entry,
-        p->sz);
+    printk("userinit: pid %d created (entry=%p, sz=%lu)\n", pid,
+        (void *)image.entry, p->sz);
 
     proc_activate(p, NULL);
 }
@@ -642,6 +634,7 @@ int fork(void)
         return -1;
     }
     np->sz = p->sz;
+    np->heap_start = p->heap_start;
 
     *np->tf = *p->tf;
     np->tf->x[0] = 0;
@@ -659,24 +652,22 @@ int fork(void)
     return pid;
 }
 
-int growproc(int n)
+int growproc(int64 n)
 {
     struct proc *p = myproc();
     struct kpage_list free = {NULL};
-    uint64 sz = p->sz;
+    uint64 sz = p->sz + n;
 
     if (n > 0) {
-        sz = uvmalloc(p->pagetable, sz, sz + n, &free);
-        if (sz == 0) {
-            asid_flush(p);
-            kpage_free_list(&free);
+        if ((uint64)n > MAXUVA - p->sz
+            || uvmalloc(p->pagetable, p->sz, sz) < 0) {
             return -1;
         }
     } else if (n < 0) {
-        if ((uint64)(-n) > sz) {
+        if (-(uint64)n > p->sz - p->heap_start) {
             return -1;
         }
-        sz = uvmdealloc(p->pagetable, sz, sz + n, &free);
+        uvmdealloc(p->pagetable, p->sz, sz, &free);
         asid_flush(p);
         kpage_free_list(&free);
     }

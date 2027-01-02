@@ -6,20 +6,15 @@
  */
 
 /*
- * ktest.h - Kernel Test System : in-kernel test cases
+ * ktest.h - tests that run in the kernel
  *
- * A case is a plain function. KTEST_CASE() files a pointer to it in the .ktest
- * linker section, so a test file registers itself and no central list has to be
- * edited. Cases run in link order. A case whose result depends on what ran
- * before it is a coupled test, not an ordering problem.
+ * A test is a function. KTEST_CASE() adds it to the list of tests, which is the
+ * linker section .ktest. The tests run in link order, but a test should not
+ * depend on another test.
  *
- * EXPECT records a failure and carries on. ASSERT records and abandons the
- * case, use it only where continuing would fault, since one run should report
- * every broken expectation rather than the first.
- *
- * teardown always runs: after a failed setup, and after an ASSERT abandons the
- * case. That is why it belongs to the runner and not to the case, and why
- * ASSERT can be a plain return.
+ * If a KTEST_EXPECT check fails, the test continues, so that one run shows all
+ * errors. If a KTEST_ASSERT check fails, the test returns. Use it only where
+ * the next lines would crash.
  */
 
 #ifndef _AV6_KTEST_H_
@@ -28,24 +23,21 @@
 #include <sys/string.h>
 #include <sys/types.h>
 
-/* The case halts the kernel and reports nothing. Run by name, one per boot. */
+/* The test ends with a panic. One boot runs one such test, chosen by name. */
 #define KTEST_NORETURN 0x01
 
 struct ktest {
     const char *name;
-    uint32 index;     /* 1-based, ties bad lines to run and pass */
-    uint32 checks;    /* expectations evaluated */
-    uint32 bad;       /* or those, failed */
-    const char *skip; /* reason, or NULL */
-    int quiet;        /* record failures, do not print them */
-    void *ctx;        /* setup leaves state here, teardown frees it */
+    uint32 index;     /* number of the test, from 1 */
+    uint32 checks;    /* number of checks */
+    uint32 bad;       /* number of failed checks */
+    const char *skip; /* why the test was skipped, or NULL */
+    int quiet;        /* do not print failed checks */
 };
 
 struct ktest_case {
     const char *name;
-    int (*setup)(struct ktest *t); /* NULL, or non-zero to fail the case */
     void (*run)(struct ktest *t);
-    void (*teardown)(struct ktest *t); /* NULL, or runs however run() ended */
     uint32 flags;
 };
 
@@ -57,24 +49,21 @@ void ktest_note(struct ktest *t, const char *fmt, ...) __printflike(2, 3);
 void ktest_expect_output(struct ktest *t, const char *text);
 void ktest_run_all(void);
 
-#define KTEST_REGISTER(fn, setupfn, downfn, fl)          \
+#define KTEST_REGISTER(fn, fl)                           \
     static const struct ktest_case __ktest_c_##fn = {    \
         .name = #fn,                                     \
-        .setup = (setupfn),                              \
         .run = (fn),                                     \
-        .teardown = (downfn),                            \
         .flags = (fl),                                   \
     };                                                   \
     static const struct ktest_case *const __ktest_p_##fn \
         __attribute__((used, section(".ktest"))) = &__ktest_c_##fn
 
-#define KTEST_CASE(fn)               KTEST_REGISTER(fn, NULL, NULL, 0)
-#define KTEST_CASE_FIXTURE(fn, s, d) KTEST_REGISTER(fn, s, d, 0)
-#define KTEST_SCENARIO(fn) KTEST_REGISTER(fn, NULL, NULL, KTEST_NORETURN)
+#define KTEST_CASE(fn)     KTEST_REGISTER(fn, 0)
+#define KTEST_SCENARIO(fn) KTEST_REGISTER(fn, KTEST_NORETURN)
 
 /*
- * Bases. Each takes an abort argument, empty to carry on, return to abandon
- * the case, and the aliases below are the interfaces. Do not call these.
+ * Only for the KTEST_EXPECT and KTEST_ASSERT macros below. abort is executed
+ * after a failed check. It is empty for KTEST_EXPECT, return for KTEST_ASSERT.
  */
 #define KTEST_BASE_CHECK(t, cond, abort, ...)              \
     do {                                                   \
@@ -111,19 +100,22 @@ void ktest_run_all(void);
 #define KTEST_EXPECT(t, c) KTEST_BASE_CHECK((t), (c), , "expected %s", #c)
 #define KTEST_ASSERT(t, c) KTEST_BASE_CHECK((t), (c), return, "expected %s", #c)
 
-#define KTEST_EXPECT_EQ(t, a, b)        KTEST_BASE_CMP((t), a, ==, b, )
-#define KTEST_EXPECT_NE(t, a, b)        KTEST_BASE_CMP((t), a, !=, b, )
-#define KTEST_EXPECT_LT(t, a, b)        KTEST_BASE_CMP((t), a, <, b, )
-#define KTEST_EXPECT_LE(t, a, b)        KTEST_BASE_CMP((t), a, <=, b, )
-#define KTEST_EXPECT_GT(t, a, b)        KTEST_BASE_CMP((t), a, >, b, )
-#define KTEST_EXPECT_GE(t, a, b)        KTEST_BASE_CMP((t), a, >=, b, )
+/* For a check in a loop. The message says which round failed. */
+#define KTEST_EXPECT_MSG(t, c, ...) KTEST_BASE_CHECK((t), (c), , __VA_ARGS__)
 
-#define KTEST_ASSERT_EQ(t, a, b)        KTEST_BASE_CMP((t), a, ==, b, return)
-#define KTEST_ASSERT_NE(t, a, b)        KTEST_BASE_CMP((t), a, !=, b, return)
-#define KTEST_ASSERT_LT(t, a, b)        KTEST_BASE_CMP((t), a, <, b, return)
-#define KTEST_ASSERT_LE(t, a, b)        KTEST_BASE_CMP((t), a, <=, b, return)
-#define KTEST_ASSERT_GT(t, a, b)        KTEST_BASE_CMP((t), a, >, b, return)
-#define KTEST_ASSERT_GE(t, a, b)        KTEST_BASE_CMP((t), a, >=, b, return)
+#define KTEST_EXPECT_EQ(t, a, b)    KTEST_BASE_CMP((t), a, ==, b, )
+#define KTEST_EXPECT_NE(t, a, b)    KTEST_BASE_CMP((t), a, !=, b, )
+#define KTEST_EXPECT_LT(t, a, b)    KTEST_BASE_CMP((t), a, <, b, )
+#define KTEST_EXPECT_LE(t, a, b)    KTEST_BASE_CMP((t), a, <=, b, )
+#define KTEST_EXPECT_GT(t, a, b)    KTEST_BASE_CMP((t), a, >, b, )
+#define KTEST_EXPECT_GE(t, a, b)    KTEST_BASE_CMP((t), a, >=, b, )
+
+#define KTEST_ASSERT_EQ(t, a, b)    KTEST_BASE_CMP((t), a, ==, b, return)
+#define KTEST_ASSERT_NE(t, a, b)    KTEST_BASE_CMP((t), a, !=, b, return)
+#define KTEST_ASSERT_LT(t, a, b)    KTEST_BASE_CMP((t), a, <, b, return)
+#define KTEST_ASSERT_LE(t, a, b)    KTEST_BASE_CMP((t), a, <=, b, return)
+#define KTEST_ASSERT_GT(t, a, b)    KTEST_BASE_CMP((t), a, >, b, return)
+#define KTEST_ASSERT_GE(t, a, b)    KTEST_BASE_CMP((t), a, >=, b, return)
 
 #define KTEST_EXPECT_MEM_EQ(t, a, b, n) KTEST_BASE_MEM((t), a, b, n, )
 #define KTEST_ASSERT_MEM_EQ(t, a, b, n) KTEST_BASE_MEM((t), a, b, n, return)

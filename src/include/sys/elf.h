@@ -11,38 +11,13 @@
 #include <sys/types.h>
 
 /*
- * elf.h - ELF64 binary format constants and structures (AArch64 subset)
+ * elf.h - program files in the ELF64 format
  *
- * Subst of the System V ABI Generic ELF + AArch64 ABI specs needed
- * for loading static executables. Only the fields and constants, which are
- * actually inspected by the kernel, are defined to validate an image is
- * "ELF64 little-endian AArch64 ET_EXEC" and to walk its program-header table
+ * The names are those of the System V ABI, with the structs in lower case. Only
+ * what the loader uses is here.
  */
 
-/*
- * struct elfhdr : ELF64 file header
- *
- * `ident` is the spec's 16-byte e_ident[]. Indexes are EI_*.
- * Magic bytes occupy ident[0..3]; check via ELFMAG0..ELFMAG3.
- */
-struct elfhdr {
-    uchar ident[16];
-    uint16 type;    /* e_type : ET_EXEC etc. */
-    uint16 machine; /* e_machine : EM_AARCH64 */
-    uint32 version;
-    uint64 entry; /* virtual address of entry point */
-    uint64 phoff; /* program header table file offset */
-    uint64 shoff; /* section header table file offset */
-    uint32 flags;
-    uint16 ehsize;
-    uint16 phentsize; /* per-entry size in PHT */
-    uint16 phnum;     /* number of entries in PHT */
-    uint16 shentsize;
-    uint16 shnum;
-    uint16 shstrndx;
-};
-
-/* e_ident[] indexes */
+/* Bytes of e_ident */
 #define EI_MAG0    0
 #define EI_MAG1    1
 #define EI_MAG2    2
@@ -50,62 +25,71 @@ struct elfhdr {
 #define EI_CLASS   4
 #define EI_DATA    5
 #define EI_VERSION 6
-#define EI_OSABI   7
+#define EI_NIDENT  16
 
-/* Magic bytes: ident[0..3] must be exactly these */
-#define ELFMAG0 0x7F
-#define ELFMAG1 'E'
-#define ELFMAG2 'L'
-#define ELFMAG3 'F'
-
-/* EI_CLASS values */
-#define ELFCLASS32 1
-#define ELFCLASS64 2
-
-/* EI_DATA values */
-#define ELFDATA2LSB 1 /* little-endian */
-#define ELFDATA2MSB 2 /* big-endian */
-
-/* e_type values */
-#define ET_NONE 0
-#define ET_REL  1
-#define ET_EXEC 2 /* executable file */
-#define ET_DYN  3
-#define ET_CORE 4
-
-/* e_machine values */
-#define EM_AARCH64 183 /* ARM 64-bit */
-
-/*
- * struct proghdr : ELF64 program header
- *
- * One entry per loadable / informational segment. We act on PT_LOAD
- * entries; the rest (PT_GNU_STACK, PT_NOTE, PT_PHDR, ...) are skipped.
- */
-struct proghdr {
-    uint32 type;   /* p_type */
-    uint32 flags;  /* p_flags : PF_X | PF_W | PF_R */
-    uint64 off;    /* offset of segment in file */
-    uint64 vaddr;  /* virtual address in memory */
-    uint64 paddr;  /* physical address (irrelevant) */
-    uint64 filesz; /* bytes present in file */
-    uint64 memsz;  /* bytes in memory (>= filesz, BSS = memsz - filesz) */
-    uint64 align;
+struct elf64_ehdr {
+    uchar e_ident[EI_NIDENT];
+    uint16 e_type;
+    uint16 e_machine;
+    uint32 e_version;
+    uint64 e_entry; /* address of the first instruction */
+    uint64 e_phoff; /* file offset of the program headers */
+    uint64 e_shoff;
+    uint32 e_flags;
+    uint16 e_ehsize;
+    uint16 e_phentsize; /* size of one program header */
+    uint16 e_phnum;
+    uint16 e_shentsize;
+    uint16 e_shnum;
+    uint16 e_shstrndx;
 };
 
-/* p_type values */
-#define PT_NULL      0
-#define PT_LOAD      1
-#define PT_DYNAMIC   2
-#define PT_INTERP    3
-#define PT_NOTE      4
-#define PT_PHDR      5
-#define PT_GNU_STACK 0x6474E551U
-#define PT_GNU_RELRO 0x6474E552U
+#define ELFMAG0     0x7F
+#define ELFMAG1     'E'
+#define ELFMAG2     'L'
+#define ELFMAG3     'F'
+#define ELFCLASS64  2
+#define ELFDATA2LSB 1 /* little-endian */
+#define EV_CURRENT  1
+#define ET_EXEC     2 /* runs at fixed addresses */
+#define EM_AARCH64  183
+#define PN_XNUM     0xFFFF /* e_phnum is too small for the real number */
 
-/* p_flags : segment permissions (loadelf maps PAGE_USER for all) */
-#define PF_X (1U << 0)
-#define PF_W (1U << 1)
-#define PF_R (1U << 2)
+/* A program header. PT_LOAD describes one segment of memory. */
+struct elf64_phdr {
+    uint32 p_type;
+    uint32 p_flags;
+    uint64 p_offset; /* where its bytes start in the file */
+    uint64 p_vaddr;
+    uint64 p_paddr;
+    uint64 p_filesz;
+    uint64 p_memsz; /* the bytes after p_filesz are zero */
+    uint64 p_align;
+};
+
+#define PT_LOAD   1
+#define PT_INTERP 3
+#define PT_STACK  0x6474E551U /* p_flags are the rights for the stack */
+
+#define PF_X      (1U << 0)
+#define PF_W      (1U << 1)
+#define PF_R      (1U << 2)
+
+/* A program in memory */
+struct elf_image {
+    uintptr entry;
+    uintptr end; /* of the segments. The stack is the page that starts here. */
+    char *stack; /* kernel address of the stack page */
+};
+
+/*
+ * Map the program in file and its stack into an empty user page table. The file
+ * must be aligned to 8 bytes.
+ *
+ * Returns -1, with nothing mapped, if the program cannot run on AV6 or if there
+ * is not enough memory.
+ */
+int loadelf(pte_t *pagetable, const uchar *file, uint64 size,
+    struct elf_image *image);
 
 #endif /* _AV6_ELF_H_ */

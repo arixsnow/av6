@@ -30,16 +30,12 @@
 .global swtch
 swtch:
     /*
-     * Complete this CPU's outstanding memory work before the thread can be
-     * resumed on another CPU. A DSB only orders the stores of the CPU that
-     * executes it, so a thread preempted between a PTE store in mappages()
-     * and its dsb ishst would otherwise carry the barrier to a CPU that has
-     * nothing to publish, leaving the store stranded in this CPU's store
-     * buffer and invisible to the table walker.
+     * A thread can be preempted in mappage(), after it has written an entry
+     * and before its dsb. If it continues on another CPU, that dsb does not
+     * wait for the stores of this CPU. So this CPU waits for them here.
      *
-     * 'ish' and not 'ishst' : this also completes any in-flight cache
-     * maintenance the outgoing thread issued, which is loads as well as
-     * stores.
+     * ishst would wait only for stores. The thread can also have started cache
+     * maintenance, so this is ish.
      */
     dsb         ish
     /* Save callee-saved registers to old context */

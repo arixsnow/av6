@@ -6,18 +6,20 @@
  */
 
 /*
- * Test suite for the variable kernel allocator
+ * Tests for kmalloc() and kfree()
  */
 
 #include <arch/mmu.h>
+#include <sys/cdefs.h>
 #include <sys/string.h>
 #include <sys/types.h>
+#include <tests/kalloc_test.h>
 #include <tests/ktest.h>
 #include <vm/kmalloc.h>
 
 #define NBLOCK 4
 
-/* Both sides of every class edge, so a mis-indexed size shows as overlap. */
+/* The sizes of the kmalloc caches, one byte less and one byte more */
 static const uint16 edge[] = {
     1,
     15,
@@ -49,13 +51,14 @@ static const uint16 edge[] = {
     513,
     1023,
     1024,
+    1025,
 };
 
 static void *blk[NBLOCK];
 
 /*
- * Fill every block to its full requested length, then re-read. A class too
- * small for the request writes into its neighbour, and the neighbour notices.
+ * Fill four blocks with different bytes and read them back. If a block is
+ * smaller than the request, filling it overwrites another block.
  */
 static void kmalloc_class_boundaries(struct ktest *t)
 {
@@ -68,6 +71,7 @@ static void kmalloc_class_boundaries(struct ktest *t)
         for (b = 0; b < NBLOCK; b++) {
             blk[b] = kmalloc(n);
             KTEST_ASSERT(t, blk[b] != NULL);
+            KTEST_EXPECT_EQ(t, (uintptr)blk[b] % 16, 0UL);
             memset(blk[b], 0xA0 + b, n);
         }
 
@@ -89,34 +93,28 @@ static void kmalloc_class_boundaries(struct ktest *t)
 }
 KTEST_CASE(kmalloc_class_boundaries);
 
-static void kmalloc_is_aligned(struct ktest *t)
-{
-    uint64 i;
-    void *p;
-
-    for (i = 0; i < NELEM(edge); i++) {
-        p = kmalloc(edge[i]);
-        KTEST_ASSERT(t, p != NULL);
-        KTEST_EXPECT_EQ(t, (uint64)p & 0xF, 0UL);
-        kfree(p);
-    }
-}
-KTEST_CASE(kmalloc_is_aligned);
-
-/* 1025..PGSIZE take a whole page; above that there is no run allocator. */
+/*
+ * 1025 bytes up to PGSIZE take a whole page. Larger requests fail. An object of
+ * a cache is never at the start of a page, because the slab header is there.
+ */
 static void kmalloc_page_path(struct ktest *t)
 {
+    static const struct {
+        uint64 size;
+        bool whole_page;
+    } request[] = {
+        {KMALLOC_MAX_SLAB, false},
+        {KMALLOC_MAX_SLAB + 1, true},
+        {PGSIZE, true},
+    };
     void *p;
 
-    p = kmalloc(KMALLOC_MAX_SLAB + 1);
-    KTEST_ASSERT(t, p != NULL);
-    memset(p, 0x5a, KMALLOC_MAX_SLAB + 1);
-    kfree(p);
-
-    p = kmalloc(PGSIZE);
-    KTEST_ASSERT(t, p != NULL);
-    memset(p, 0x5a, PGSIZE);
-    kfree(p);
+    for (uint32 i = 0; i < NELEM(request); i++) {
+        p = kmalloc(request[i].size);
+        KTEST_ASSERT(t, p != NULL);
+        KTEST_EXPECT_EQ(t, (uintptr)p % PGSIZE == 0, request[i].whole_page);
+        kfree(p);
+    }
 
     KTEST_EXPECT_EQ(t, kmalloc(PGSIZE + 1), NULL);
 }
@@ -134,22 +132,27 @@ static void kmalloc_zero_size(struct ktest *t)
 }
 KTEST_CASE(kmalloc_zero_size);
 
-/* A kfree that failed to route back exhausts the class long before this. */
 static void kfree_returns_memory(struct ktest *t)
 {
+    uint64 n;
     void *p;
-    int i;
 
-    for (i = 0; i < 4096; i++) {
+    /* The cache takes its pages here and keeps them. */
+    kfree(kmalloc(96));
+    n = free_count();
+
+    for (int i = 0; i < 4096; i++) {
         p = kmalloc(96);
         KTEST_ASSERT(t, p != NULL);
         kfree(p);
     }
+    KTEST_EXPECT_EQ(t, free_count(), n);
 
-    for (i = 0; i < 512; i++) {
+    for (int i = 0; i < 512; i++) {
         p = kmalloc(PGSIZE);
         KTEST_ASSERT(t, p != NULL);
         kfree(p);
     }
+    KTEST_EXPECT_EQ(t, free_count(), n);
 }
 KTEST_CASE(kfree_returns_memory);

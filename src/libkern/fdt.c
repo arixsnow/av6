@@ -11,9 +11,9 @@
  * Layout: a header, then a structure block of nested BEGIN_NODE / PROP /
  * END_NODE tokens, then a strings block holding the property names.
  *
- * fdt_next_tag() is the only function that advances over a token, so it is the
- * only one that validates. Everything else is built on it and inherits the
- * bounds for free.
+ * fdt_check_tag() is the only function that advances over a token, so it is the
+ * only one that validates. fdt_open() uses it to check the whole tree. Every
+ * other function reads through fdt_next_tag(), which panics on damage.
  */
 
 #include <sys/fdt.h>
@@ -125,16 +125,18 @@ static uint32 fdt_namelen(const char *name, const char *end)
 }
 
 /*
- * Advance over one token and describe it. Offsets and lengths come from the
- * blob, so each is checked against what is left of its block.
+ * Advance *pp over one token and describe it. Offsets and lengths come from the
+ * blob, so each is checked against what is left of its block. Returns what is
+ * wrong with the token, or NULL.
  */
-static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
+static const char *fdt_check_tag(const struct fdt *fdt, const uint32 **pp,
     struct fdt_tag *tag)
 {
+    const uint32 *p = *pp;
     uint32 nameoff, namelen, words;
 
     if (p >= fdt->struct_end) {
-        panic("fdt: structure block ends without FDT_END");
+        return "structure block ends without FDT_END";
     }
 
     tag->type = fdt32(*p++);
@@ -148,27 +150,27 @@ static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
             namelen = fdt_namelen(tag->name, (const char *)fdt->struct_end);
 
             if (namelen == 0) {
-                panic("fdt: unterminated node name");
+                return "unterminated node name";
             }
 
             p += fdt_words(namelen);
             break;
         case FDT_PROP:
             if (fdt->struct_end - p < 2) {
-                panic("fdt: truncated property header");
+                return "truncated property header";
             }
 
             tag->len = fdt32(*p++);
             nameoff = fdt32(*p++);
 
             if (nameoff >= fdt->strings_end - fdt->strings) {
-                panic("fdt: property name outside the strings block");
+                return "property name outside the strings block";
             }
 
             words = fdt_words(tag->len);
 
             if (words > fdt->struct_end - p) {
-                panic("fdt: property value outside the structure block");
+                return "property value outside the structure block";
             }
 
             tag->name = fdt->strings + nameoff;
@@ -180,10 +182,53 @@ static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
         case FDT_END:
             break;
         default:
-            panic("fdt: unknown token %#x", tag->type);
+            return "unknown token";
+    }
+
+    *pp = p;
+
+    return NULL;
+}
+
+static const uint32 *fdt_next_tag(const struct fdt *fdt, const uint32 *p,
+    struct fdt_tag *tag)
+{
+    const char *why = fdt_check_tag(fdt, &p, tag);
+
+    if (why != NULL) {
+        panic("fdt: %s", why);
     }
 
     return p;
+}
+
+/* Returns what is wrong with the structure block, or NULL. */
+static const char *fdt_check_struct(const struct fdt *fdt)
+{
+    const uint32 *p = fdt->struct_start;
+    struct fdt_tag tag;
+    const char *why;
+    int depth = 0;
+
+    do {
+        why = fdt_check_tag(fdt, &p, &tag);
+
+        if (why != NULL) {
+            return why;
+        }
+
+        if (tag.type == FDT_BEGIN_NODE) {
+            depth++;
+        } else if (tag.type == FDT_END_NODE) {
+            depth--;
+        }
+
+        if (depth < 0) {
+            return "node ends before it begins";
+        }
+    } while (tag.type != FDT_END);
+
+    return (depth == 0) ? NULL : "node does not end";
 }
 
 /* The size of the blob, or 0 if this is not the header of one. */
@@ -200,20 +245,22 @@ uint32 fdt_totalsize(const void *blob)
 }
 
 /* An entry is an address and a size, two cells each. 0, 0 ends the list. */
-static uint32 fdt_count_reserves(const uint32 *entry, const uint32 *limit)
+static bool fdt_count_reserves(struct fdt *fdt, const uint32 *limit)
 {
+    const uint32 *entry = fdt->reserves;
     uint32 n;
 
     for (n = 0; limit - entry >= 4; n++, entry += 4) {
         if (fdt64(entry) == 0 && fdt64(entry + 2) == 0) {
-            return n;
+            fdt->nreserves = n;
+            return true;
         }
     }
 
-    panic("fdt: memory reservation block has no end");
+    return false;
 }
 
-void fdt_open(struct fdt *fdt, const void *blob)
+const char *fdt_open(struct fdt *fdt, const void *blob)
 {
     const struct fdt_header *header;
     uint32 totalsize, version, off_struct, off_strings, off_reserves;
@@ -223,7 +270,7 @@ void fdt_open(struct fdt *fdt, const void *blob)
     totalsize = fdt_totalsize(blob);
 
     if (totalsize == 0) {
-        panic("fdt: no valid device tree (bad magic or size)");
+        return "bad magic or size";
     }
 
     version = fdt32(header->version);
@@ -231,7 +278,7 @@ void fdt_open(struct fdt *fdt, const void *blob)
     /* A newer format is fine if it says it can be read as version 17. */
     if (version < FDT_VERSION
         || fdt32(header->last_comp_version) > FDT_VERSION) {
-        panic("fdt: unsupported format version %u", version);
+        return "unsupported format version";
     }
 
     off_struct = fdt32(header->off_dt_struct);
@@ -245,15 +292,15 @@ void fdt_open(struct fdt *fdt, const void *blob)
         || off_strings > totalsize
         || size_strings > totalsize - off_strings
         || off_reserves > totalsize) {
-        panic("fdt: block outside the %u-byte blob", totalsize);
+        return "block outside the blob";
     }
 
     if (off_struct % 4 != 0 || size_struct % 4 != 0) {
-        panic("fdt: misaligned structure block");
+        return "misaligned structure block";
     }
 
     if (off_reserves % 8 != 0) {
-        panic("fdt: misaligned memory reservation block");
+        return "misaligned memory reservation block";
     }
 
     fdt->struct_start = (const uint32 *)((const char *)blob + off_struct);
@@ -262,13 +309,17 @@ void fdt_open(struct fdt *fdt, const void *blob)
     fdt->strings = (const char *)blob + off_strings;
     fdt->strings_end = fdt->strings + size_strings;
     fdt->reserves = (const uint32 *)((const char *)blob + off_reserves);
-    fdt->nreserves = fdt_count_reserves(fdt->reserves,
-        (const uint32 *)blob + totalsize / 4);
+
+    if (!fdt_count_reserves(fdt, (const uint32 *)blob + totalsize / 4)) {
+        return "memory reservation block has no end";
+    }
 
     /* With this, no property name can run past the block. */
     if (size_strings != 0 && fdt->strings_end[-1] != '\0') {
-        panic("fdt: strings block does not end with a NUL");
+        return "strings block does not end with a NUL";
     }
+
+    return fdt_check_struct(fdt);
 }
 
 int fdt_memreserve(const struct fdt *fdt, uint32 i, uint64 *addr, uint64 *size)

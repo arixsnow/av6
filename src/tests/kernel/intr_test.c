@@ -6,7 +6,7 @@
  */
 
 /*
- * Test suite for interrupt source registration.
+ * Tests for intr_register()
  */
 
 #include <arch/gic.h>
@@ -19,7 +19,7 @@ static int stub_filter(void)
     return FILTER_HANDLED;
 }
 
-/* Nothing enables this INTID, so the registration stays inert. */
+/* This interrupt is never enabled, so it cannot arrive. */
 static void intr_register_above_128(struct ktest *t)
 {
     uint32 irq = gic_nirqs() - 1;

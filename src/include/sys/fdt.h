@@ -14,9 +14,8 @@
  * Flattened device tree reader.
  *
  * The blob is read in place, never copied, so every accessor is bounded by the
- * block extents recorded at open. Structural damage panics: a caller that
- * cannot trust the memory map has nothing to fall back to. An absent property
- * is not damage and returns NULL.
+ * block extents recorded at open. fdt_open() checks the whole tree. Damage that
+ * is found later panics. An absent property is not damage and returns NULL.
  */
 
 #define FDT_MAX_CELLS    4
@@ -49,7 +48,9 @@ struct fdt_irq {
 #define FDT_ALIGN       8
 
 uint32 fdt_totalsize(const void *blob);
-void fdt_open(struct fdt *fdt, const void *blob);
+
+/* Returns what is wrong with the tree, or NULL. */
+const char *fdt_open(struct fdt *fdt, const void *blob);
 
 /* Entry i of the memory reservation block. Returns 0 past the last one. */
 int fdt_memreserve(const struct fdt *fdt, uint32 i, uint64 *addr, uint64 *size);

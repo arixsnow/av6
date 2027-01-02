@@ -26,10 +26,12 @@ function report(what) {
 
 # s is a line together with its continuation lines. macro is a local variable.
 function check(s,  macro) {
-    if (s !~ /^\t/)
+    if (s !~ /^\t/) {
         sub(/(^|[ \t])#.*/, "", s)
-    if (s ~ /^[ \t]*$/)
+    }
+    if (s ~ /^[ \t]*$/) {
         return
+    }
 
     # Replace each macro by an x, the inner ones first. $$ is for the shell.
     gsub(/\$\$/, "", s)
@@ -37,15 +39,17 @@ function check(s,  macro) {
     while (match(s, /\$[({][^$(){}]*[)}]/)) {
         macro = substr(s, RSTART + 2, RLENGTH - 3)
         if (macro !~ /^([A-Za-z0-9_]+|[@?*][DF]?)(:[^=]*=.*)?$/ || \
-            macro == "CURDIR")
+            macro == "CURDIR") {
             report("not every make knows $(" macro ")")
+        }
         s = substr(s, 1, RSTART - 1) "x" substr(s, RSTART + RLENGTH)
     }
 
     if (s ~ /\$/ || s !~ /^(\t|[A-Za-z0-9_]+ *[?+!]?=|-?include )/ && \
         s !~ /^[A-Za-z0-9_.\/ -]+:[A-Za-z0-9_.\/ -]*$/ || \
-        s ~ /^\./ && s !~ special_target)
+        s ~ /^\./ && s !~ special_target) {
         report("not every make knows this line")
+    }
 }
 
 BEGIN {

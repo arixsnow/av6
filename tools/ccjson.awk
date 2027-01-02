@@ -23,8 +23,9 @@ BEGIN { print "[" }
 {
     src = "src/" $0
     obj = ENVIRON["B"] "/" substr($0, 1, length($0) - 1) "o"
-    if (NR > 1)
+    if (NR > 1) {
         print ","
+    }
     printf "{\"directory\":%s,\"file\":%s,\"command\":%s}", \
         quote(ENVIRON["DIR"]), quote(src), \
         quote(ENVIRON["CC"] " -o " obj " -c " src)

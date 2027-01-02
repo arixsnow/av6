@@ -43,7 +43,8 @@ struct proc {
     struct trapframe *tf;   /* trapframe on kernel stack (EL0 traps) */
     pte_t *pagetable;       /* user page table (TTBR0), NULL for kthreads */
     void *isrc;             /* ithread: interrupt source served, else NULL */
-    uint64 sz;              /* bytes of user VA mapped (from USER_BASE) */
+    uint64 sz;              /* end of user memory (from USER_BASE) */
+    uint64 heap_start;      /* the heap ends at sz */
     uint64 asid_ctx;        /* packed (generation | asid), 0 = unassigned */
     struct context context; /* swtch() here to run process */
     char name[16];
@@ -72,6 +73,6 @@ void exit(int status);
 int wait(uintptr xstatus);
 int kill(int pid);
 int killed(struct proc *p);
-int growproc(int n);
+int growproc(int64 n);
 
 #endif /* _AV6_PROC_H_ */

@@ -31,16 +31,18 @@ function start_file() {
 
     makefile = name ~ /^Makefile$|\.mk$/
     header = ""
-    if (name ~ /\.(c|h|s|ld|lds)$/)
+    if (name ~ /\.(c|h|s|ld|lds)$/) {
         header = "block"
-    else if (makefile || name ~ /\.(sh|awk)$/)
+    } else if (makefile || name ~ /\.(sh|awk)$/) {
         header = "hash"
-    else if (name !~ /^(LICENSE|README\.md|\.git.*|\.clang.*|\.editor.*)$/)
+    } else if (name !~ /^(LICENSE|README\.md|\.git.*|\.clang.*|\.editor.*)$/) {
         complain("no rule for this kind of file")
+    }
 
     # clang-format checks the indent of C.
     indent4 = name ~ /\.(s|sh|awk|ld|lds)$/
     incomment = 0
+    code = ""
     top = ""
     left = size[header]
 }
@@ -48,10 +50,12 @@ function start_file() {
 function finish_file() {
     sub(/\(c\) [0-9]{4}(-[0-9]{4})?, [^ \n][^\n]*\. All/,
         "(c) YEAR, NAME. All", top)
-    if (header != "" && top != want[header])
+    if (header != "" && top != want[header]) {
         report(path, 1, "license header is wrong or missing")
-    if (last == "")
+    }
+    if (last == "") {
         report(path, lines[path], "blank line at end of file")
+    }
 }
 
 # Does the line end in a string that starts in column 80 or before?
@@ -62,9 +66,10 @@ function ends_in_string() {
 
 # The width of a line, with a tab stop every 8 columns. i is a local variable.
 function columns(s,  i) {
-    while ((i = index(s, "\t")) > 0)
+    while ((i = index(s, "\t")) > 0) {
         s = substr(s, 1, i - 1) substr("        ", (i - 1) % 8 + 1) \
             substr(s, i + 1)
+    }
     return length(s)
 }
 
@@ -77,8 +82,9 @@ BEGIN {
 }
 
 FNR == 1 {
-    if (NR > 1)
+    if (NR > 1) {
         finish_file()
+    }
     start_file()
 }
 
@@ -94,15 +100,29 @@ makefile && /^ +[^ ]/ { complain("make file line indented with spaces") }
 
 # The sources that a make file lists
 makefile && !/^#/ {
-    for (i = 1; i <= NF; i++)
+    for (i = 1; i <= NF; i++) {
         listed["src/" $i] = 1
+    }
 }
 
 indent4 {
     comment = incomment || /^ *\/\*/
     incomment = comment && !/\*\//
-    if (!comment && match($0, /^ +/) && RLENGTH % 4)
+    if (!comment && match($0, /^ +/) && RLENGTH % 4) {
         complain("indent is not a multiple of 4")
+    }
+}
+
+# The same rule as in C: if, else, for, while and do always have braces.
+name ~ /\.awk$/ {
+    code = code $0
+    if (!sub(/\\$/, "", code)) {
+        if (code ~ /^ *(if|for|while|do|(} )?else)([ (]|$)/ && \
+            code !~ /[{]$/) {
+            complain("no { at the end of the line")
+        }
+        code = ""
+    }
 }
 
 # A line has at most 80 columns. One exception: a string at the end of a C or
@@ -115,20 +135,23 @@ columns($0) > 80 && header != "" && !ends_in_string() {
 # The rules above cannot see whether the last line ends with a newline. With
 # this RS, getline reads a whole file at once and keeps the newlines.
 END {
-    if (NR > 0)
+    if (NR > 0) {
         finish_file()
+    }
 
     RS = "\001"
     for (i = 1; i < ARGC; i++) {
         text = ""
         getline text < ARGV[i]
         close(ARGV[i])
-        if (text == "")
+        if (text == "") {
             report(ARGV[i], 1, "empty file")
-        else if (text !~ /\n$/)
+        } else if (text !~ /\n$/) {
             report(ARGV[i], lines[ARGV[i]], "no newline at end of file")
-        if (ARGV[i] ~ /^src\/.*\.[cs]$/ && !(ARGV[i] in listed))
+        }
+        if (ARGV[i] ~ /^src\/.*\.[cs]$/ && !(ARGV[i] in listed)) {
             report(ARGV[i], 1, "no make file lists it, so it is not built")
+        }
     }
     exit bad
 }

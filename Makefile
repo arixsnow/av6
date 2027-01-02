@@ -53,20 +53,16 @@ SRCS_C = \
 	arch/asid.c arch/assym.c arch/copy.c arch/dtb.c arch/gic.c arch/mte.c \
 	arch/pmap.c arch/smp.c arch/timer.c arch/trap.c \
 	vm/kalloc.c vm/kmalloc.c vm/physmem.c vm/slab.c \
-	kern/exec.c kern/intr.c kern/kmsg.c kern/main.c kern/panic.c \
-	kern/printk.c kern/proc.c kern/spinlock.c kern/syscall.c \
+	kern/elf.c kern/exec.c kern/intr.c kern/kmsg.c kern/main.c \
+	kern/panic.c kern/printk.c kern/proc.c kern/spinlock.c kern/syscall.c \
 	dev/console.c dev/uart.c \
 	libkern/fdt.c libkern/fmt.c libkern/string.c \
-	$(KTEST:%=$(TESTS))
+	$(KTEST:%=$(KERNEL_TESTS))
 
 SRCS_S = arch/copy_user.s arch/entry.s arch/smccc.s arch/swtch.s arch/vectors.s
 
-TESTS = \
-	tests/boot_test.c tests/console_test.c tests/fdt_test.c \
-	tests/fmt_test.c tests/intr_test.c tests/kalloc_test.c \
-	tests/kassert_test.c tests/kmalloc_test.c tests/kmsg_scenario.c \
-	tests/kmsg_test.c tests/ktest.c tests/ktest_self.c tests/pmap_test.c \
-	tests/slab_test.c
+# The tests. Defines KERNEL_TESTS and USER_TESTS.
+include src/tests/tests.mk
 
 OBJS_C = $(SRCS_C:%.c=$(B)/%.o)
 OBJS_S = $(SRCS_S:%.s=$(B)/%.o)
@@ -134,7 +130,7 @@ $(OBJS_S): $(CONFIG_H) $(ASSYM_S)
 	@echo '$@: $(@:$(B)/%.o=src/%.s)' > $(@:.o=.d)
 	$(CC) $(AFLAGS) -o $@ -c $(@:$(B)/%.o=src/%.s)
 
-$(ELF): $(OBJS) $(USER_BLOB) src/kernel.ld Makefile
+$(ELF): $(OBJS) $(USER_BLOB) src/kernel.ld Makefile src/tests/tests.mk
 	@echo '  LD        $@'
 	$(LD) $(LDFLAGS) -o $@ $(OBJS) $(USER_BLOB)
 
@@ -143,7 +139,7 @@ $(BIN): $(ELF)
 	$(OBJCOPY) -O binary $(ELF) $@
 
 # The command that the C rule runs for each source, for clangd and clang-tidy.
-$(CCJSON): $(CONFIG_H) Makefile tools/ccjson.awk
+$(CCJSON): $(CONFIG_H) Makefile src/tests/tests.mk tools/ccjson.awk
 	@echo '  GEN       $@'
 	printf '%s\n' $(SRCS_C) | \
 	    DIR="$$(pwd -P)" CC='$(CC) $(CFLAGS)' B='$(B)' \

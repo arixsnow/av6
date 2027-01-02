@@ -6,11 +6,11 @@
  */
 
 /*
- * Scenarios for the panic path
+ * Tests that end with a panic
  *
- * These halt the kernel on purpose: make KTEST=1 SCENARIO=<name> check.
- * Each declares what the log must contain, since that is the only verdict
- * available to it.
+ * make check SCENARIO=<name> runs one of them. The log must contain every text
+ * that the test gives to ktest_expect_output(). Each line with PANIC must
+ * contain one of these texts, and nothing may be printed after the last one.
  */
 
 #include <arch/arm64.h>
@@ -22,13 +22,14 @@
 #include <sys/types.h>
 #include <tests/ktest.h>
 
-#define HELPER_WAIT_MS 100
+/* An idle CPU finds a new thread at its next timer tick, within 100 ms. */
+#define HELPER_WAIT_MS 1000
 #define FLOOD_LINES    50
 
 static volatile int helper_up[NCPU_MAX];
 static volatile int release;
 
-static int wait_for_helper(int i)
+static bool wait_for_helper(int i)
 {
     uint64 deadline;
 
@@ -36,16 +37,21 @@ static int wait_for_helper(int i)
 
     while (read_cntpct() < deadline) {
         if (helper_up[i]) {
-            return 1;
+            return true;
         }
     }
 
-    return 0;
+    return false;
 }
 
-static int spawn(void (*fn)(void), int i, const char *name)
+/* The boot CPU is busy with the test, so this needs a second CPU. */
+static bool start_helper(void (*fn)(void), int i, const char *name)
 {
-    return kthread_add(fn, (void *)(uintptr)i, name);
+    if (kthread_add(fn, (void *)(uintptr)i, name) < 0) {
+        return false;
+    }
+
+    return wait_for_helper(i);
 }
 
 static void load_thread(void)
@@ -81,22 +87,28 @@ static void panic_load(struct ktest *t)
 {
     int i, up = 0;
 
-    ktest_expect_output(t, "PANIC (cpu");
+    ktest_expect_output(t, "PANIC (cpu0): panic under load");
 
     for (i = 0; i < 3; i++) {
-        if (spawn(load_thread, i, "ktload") >= 0 && wait_for_helper(i)) {
+        if (start_helper(load_thread, i, "ktload")) {
             up++;
         }
     }
 
+    KTEST_ASSERT_GT(t, up, 0);
     ktest_note(t, "%d load threads running", up);
 
     panic("panic under load");
 }
 KTEST_SCENARIO(panic_load);
 
+/*
+ * Two CPUs panic at the same time. Interrupts are off on both, so that the
+ * first panic cannot stop the other CPU before it panics too.
+ */
 static void racer_thread(void)
 {
+    irq_disable();
     helper_up[0] = 1;
 
     while (release == 0) {
@@ -108,12 +120,11 @@ static void racer_thread(void)
 
 static void panic_concurrent(struct ktest *t)
 {
-    ktest_expect_output(t, "PANIC (cpu");
+    ktest_expect_output(t, "): concurrent panic from cpu");
 
-    if (spawn(racer_thread, 0, "ktrace") < 0 || !wait_for_helper(0)) {
-        ktest_note(t, "racer never started, only one cpu will panic");
-    }
+    KTEST_ASSERT(t, start_helper(racer_thread, 0, "ktrace"));
 
+    irq_disable();
     release = 1;
     panic("concurrent panic from cpu%d", cpuid());
 }
@@ -121,8 +132,8 @@ KTEST_SCENARIO(panic_concurrent);
 
 static void wedge_thread(void)
 {
-    helper_up[0] = 1;
     irq_disable();
+    helper_up[0] = 1;
 
     while (true) {
         continue;
@@ -132,11 +143,10 @@ static void wedge_thread(void)
 static void panic_wedge(struct ktest *t)
 {
     ktest_expect_output(t, "PANIC: 1 CPUs did not stop");
+    ktest_expect_output(t, "still running ktwedge");
+    ktest_expect_output(t, "PANIC (cpu0): one CPU is wedged");
 
-    if (spawn(wedge_thread, 0, "ktwedge") < 0 || !wait_for_helper(0)) {
-        ktest_note(t, "wedge never started, every cpu will stop");
-    }
-
+    KTEST_ASSERT(t, start_helper(wedge_thread, 0, "ktwedge"));
     panic("one CPU is wedged");
 }
 KTEST_SCENARIO(panic_wedge);
@@ -152,15 +162,14 @@ static void panic_thread(void)
     panic("the boot CPU is wedged");
 }
 
-/* The cases run on the boot CPU. It must be waited for like any other. */
+/* The boot CPU runs the tests. Here it is the CPU that does not stop. */
 static void panic_wedge_boot_cpu(struct ktest *t)
 {
     ktest_expect_output(t, "PANIC: 1 CPUs did not stop");
     ktest_expect_output(t, "PANIC: cpu0 still running");
+    ktest_expect_output(t, "): the boot CPU is wedged");
 
-    if (spawn(panic_thread, 0, "ktpanic") < 0 || !wait_for_helper(0)) {
-        ktest_note(t, "no other CPU is running, nothing will panic");
-    }
+    KTEST_ASSERT(t, start_helper(panic_thread, 0, "ktpanic"));
 
     irq_disable();
     release = 1;
@@ -171,7 +180,7 @@ static void panic_wedge_boot_cpu(struct ktest *t)
 }
 KTEST_SCENARIO(panic_wedge_boot_cpu);
 
-/* Nothing is mapped at the string, so formatting the message faults. */
+/* The string is not mapped, so panic() itself causes a data abort. */
 static void panic_in_panic(struct ktest *t)
 {
     ktest_expect_output(t, "PANIC (cpu0): the first message");
@@ -181,15 +190,16 @@ static void panic_in_panic(struct ktest *t)
 }
 KTEST_SCENARIO(panic_in_panic);
 
-/* Adds records without printing them, faster than any console prints. */
+/* Add messages to the log faster than the UART can print them. */
 static void flood_thread(void)
 {
     const char text[] = "flood\n";
 
-    helper_up[0] = 1;
-
-    while (true) {
+    for (uint64 n = 0;; n++) {
         kmsg_add(KERN_INFO, text, sizeof(text) - 1);
+        if (n == KMSG_NDESC) {
+            helper_up[0] = 1; /* one message more than the log can hold */
+        }
     }
 }
 
@@ -198,9 +208,7 @@ static void panic_in_flood(struct ktest *t)
     ktest_expect_output(t, "messages dropped");
     ktest_expect_output(t, "PANIC (cpu0): the log is flooded");
 
-    if (spawn(flood_thread, 0, "ktflood") < 0 || !wait_for_helper(0)) {
-        ktest_note(t, "the flood never started, nothing is dropped");
-    }
+    KTEST_ASSERT(t, start_helper(flood_thread, 0, "ktflood"));
 
     for (int i = 0; i < FLOOD_LINES; i++) {
         printk("line %d\n", i);

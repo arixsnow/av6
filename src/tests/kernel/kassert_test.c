@@ -6,7 +6,7 @@
  */
 
 /*
- * Test suite for the invariant macros.
+ * Test that KASSERT() does nothing in a kernel built with NODEBUG=1
  */
 
 #include <sys/kassert.h>
